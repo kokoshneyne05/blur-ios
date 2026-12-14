@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -28,7 +29,18 @@ struct BlurServer {
     uint16_t port;
     char cookie[64];
     BlurFailure failure;
+    atomic_uint diagnostic_count;
 };
+
+static void report(BlurServer *s, int status, const char *path, bool alert) {
+    if (!s->failure) return;
+    if (atomic_load_explicit(&s->diagnostic_count, memory_order_relaxed) < 120 &&
+        atomic_fetch_add_explicit(&s->diagnostic_count, 1, memory_order_relaxed) < 120) {
+        s->failure(s->port, status, path, alert);
+    } else if (alert) {
+        s->failure(s->port, status, NULL, true);
+    }
+}
 
 typedef struct {
     BlurServer *server;
@@ -236,7 +248,10 @@ static void serve(Client *client) {
     }
     char expected[64];
     snprintf(expected,sizeof expected,"127.0.0.1:%u",s->port);
-    if (!host || strcmp(host,expected) || !allowed) return error_reply(fd,"403 Forbidden","");
+    if (!host || strcmp(host,expected) || !allowed) {
+        if (host && !strcmp(host,expected)) report(s,403,NULL,false);
+        return error_reply(fd,"403 Forbidden","");
+    }
     url++;
     url[strcspn(url,"?#")] = 0;
     if (!decode(url)) return error_reply(fd,"400 Bad Request","");
@@ -247,8 +262,7 @@ static void serve(Client *client) {
     int file = child(s->root,path,&st);
     if (file < 0) {
         error_reply(fd,"404 Not Found","");
-        if (s->failure && dest && (!strcmp(dest,"script") || !strcmp(dest,"worker")))
-            s->failure(s->port,404);
+        report(s,404,path,dest && (!strcmp(dest,"script") || !strcmp(dest,"worker")));
         return;
     }
     const char *encoding, *type = mime(path,&encoding);
@@ -271,6 +285,7 @@ static void serve(Client *client) {
     } else if (status == 416) {
         snprintf(extra,sizeof extra,"Content-Range: bytes */%" PRId64 "\r\n",size);
         error_reply(fd,"416 Range Not Satisfiable",extra);
+        report(s,416,path,false);
     } else {
         if (status == 206)
             snprintf(extra,sizeof extra,"Content-Range: bytes %" PRId64 "-%" PRId64 "/%" PRId64 "\r\n",first,last,size);
@@ -292,7 +307,7 @@ static void serve(Client *client) {
                 ssize_t got = pread(file,block,len,(off_t)first);
                 if (got < 0 && errno == EINTR) continue;
                 if (got <= 0) {
-                    if (s->failure) s->failure(s->port,500);
+                    report(s,500,path,true);
                     break;
                 }
                 if (!send_all(fd,block,(size_t)got)) break;
@@ -356,11 +371,12 @@ static void *accept_loop(void *arg) {
         }
         pthread_mutex_unlock(&s->lock);
         error_reply(fd,"503 Service Unavailable","");
+        report(s,503,NULL,false);
         close(fd);
     }
     pthread_mutex_lock(&s->lock);
     s->failed = true;
-    if (!s->stopped && s->failure) s->failure(s->port,503);
+    if (!s->stopped) report(s,503,NULL,true);
     pthread_mutex_unlock(&s->lock);
     return NULL;
 }
@@ -370,6 +386,7 @@ BlurServer *blur_start(const char *root, uint16_t port, const char *token, BlurF
     BlurServer *s = calloc(1,sizeof *s);
     if (!s) return NULL;
     s->failure = failure;
+    atomic_init(&s->diagnostic_count, 0);
     snprintf(s->cookie,sizeof s->cookie,"blur_session=%s",token);
     for (int i = 0; i < CLIENTS; ++i) s->sockets[i] = -1;
     s->listener = -1;

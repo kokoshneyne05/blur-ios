@@ -4,7 +4,7 @@
 #include <stdbool.h>
 
 typedef struct BlurServer BlurServer;
-typedef void (*BlurFailure)(uint16_t port, int status);
+typedef void (*BlurFailure)(uint16_t port, int status, const char *relative_path, bool report_to_launcher);
 BlurServer *blur_start(const char *root, uint16_t port, const char *token, BlurFailure failure);
 uint16_t blur_port(const BlurServer *server);
 bool blur_ready(BlurServer *server);

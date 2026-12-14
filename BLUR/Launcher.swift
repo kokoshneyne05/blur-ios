@@ -25,6 +25,9 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     private var retryAction: (() -> Void)?
     private var tryingNewFolder = false
     private var firstMissingScript = false
+    private var diagnostics: [String] = []
+    private var diagnosticStart = Date()
+    private let diagnosticButton = UIButton(type: .system)
 
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -166,6 +169,9 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.preferences.isElementFullscreenEnabled = true
+        config.userContentController.add(DiagnosticBridge(self), name: DiagnosticBridge.name)
+        config.userContentController.addUserScript(WKUserScript(
+            source: DiagnosticBridge.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let header = "blur_session=\(next.listener.token); Path=/; HttpOnly; SameSite=Lax"
         guard let cookie = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie":header], for: url).first,
               cookie.isHTTPOnly else { throw LaunchError.server }
@@ -186,6 +192,9 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         browser.navigationDelegate = self
         web = browser
         view.addSubview(browser)
+        diagnostics.removeAll(keepingCapacity: true)
+        diagnosticStart = Date()
+        installDiagnosticButton()
         firstMissingScript = false
         loading = true
         updateIdle()
@@ -198,6 +207,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         if action.targetFrame?.isMainFrame == false && ["about","blob","data"].contains(url.scheme ?? "") {
             return .allow
         }
+        if let host = url.host, webView === web { record("Переход заблокирован · " + host) }
         return .cancel
     }
 
@@ -240,15 +250,100 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === web else { return }
         playing = false
+        record("iOS завершила процесс WebKit")
         fail(.terminated)
     }
 
     @objc private func localFailure(_ notification: Notification) {
         guard let port = notification.userInfo?["port"] as? UInt16, port == session?.port,
               let status = notification.userInfo?["status"] as? Int32 else { return }
+        let path = notification.userInfo?["path"] as? String ?? ""
+        if path != "favicon.ico" {
+            record("Локальный HTTP \(status)" + (path.isEmpty ? "" : " · /" + path))
+        }
+        guard notification.userInfo?["alert"] as? Bool == true else { return }
         if status == 404 {
             if loading { firstMissingScript = true }
         } else { fail(status == 503 ? .server : .resource) }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        if web != nil { record("iOS: мало доступной памяти") }
+    }
+
+    fileprivate func receiveDiagnostic(_ item: [String: String]) {
+        let categories = ["csp": "Заблокировано политикой", "resource": "Ресурс не загрузился",
+                          "promise": "Асинхронная ошибка", "js": "Ошибка игры", "http": "HTTP из WebKit"]
+        guard let type = item["type"], let label = categories[type], session != nil else { return }
+        record(([label] + [item["target"], item["info"]].compactMap { $0 }.filter { !$0.isEmpty })
+            .joined(separator: " · "))
+    }
+
+    private func record(_ value: String) {
+        guard diagnostics.count < 90 else { return }
+        let line = String(value.prefix(320))
+            .components(separatedBy: CharacterSet.controlCharacters).joined(separator: " ")
+        guard !line.isEmpty, !diagnostics.contains(where: { $0.hasSuffix("  " + line) }) else { return }
+        diagnostics.append(String(format: "%5.1f с", max(0, Date().timeIntervalSince(diagnosticStart))) + "  " + line)
+        diagnosticButton.configuration?.title = "Лог \(diagnostics.count)"
+    }
+
+    private func installDiagnosticButton() {
+        diagnosticButton.removeFromSuperview()
+        var style = UIButton.Configuration.filled()
+        style.title = "Лог"
+        style.image = UIImage(systemName: "list.bullet.rectangle")
+        style.imagePadding = 5
+        style.buttonSize = .small
+        style.baseBackgroundColor = UIColor.black.withAlphaComponent(0.82)
+        style.baseForegroundColor = .white
+        diagnosticButton.configuration = style
+        diagnosticButton.accessibilityLabel = "Диагностика гонки"
+        diagnosticButton.removeTarget(self, action: #selector(showDiagnostics), for: .touchUpInside)
+        diagnosticButton.addTarget(self, action: #selector(showDiagnostics), for: .touchUpInside)
+        diagnosticButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(diagnosticButton)
+        NSLayoutConstraint.activate([
+            diagnosticButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 5),
+            diagnosticButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            diagnosticButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 38)
+        ])
+    }
+
+    @objc private func showDiagnostics() {
+        guard presentedViewController == nil else { return }
+        let panel = UIViewController()
+        panel.title = "Диагностика BLUR"
+        panel.view.backgroundColor = .systemBackground
+        let box = UITextView()
+        box.isEditable = false
+        box.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        let body = diagnostics.isEmpty
+            ? "Пока нет ошибок. Закрой журнал, запусти гонку и открой журнал снова."
+            : diagnostics.joined(separator: "\n")
+        box.text = body + "\n\nЗаписи хранятся только в этой сессии. Ничего не отправляется автоматически."
+        box.translatesAutoresizingMaskIntoConstraints = false
+        panel.view.addSubview(box)
+        NSLayoutConstraint.activate([
+            box.topAnchor.constraint(equalTo: panel.view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            box.leadingAnchor.constraint(equalTo: panel.view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            box.trailingAnchor.constraint(equalTo: panel.view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            box.bottomAnchor.constraint(equalTo: panel.view.safeAreaLayoutGuide.bottomAnchor)
+        ])
+        panel.navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "Закрыть", primaryAction: UIAction { [weak panel] _ in panel?.dismiss(animated: true) })
+        if !diagnostics.isEmpty {
+            panel.navigationItem.leftBarButtonItem = UIBarButtonItem(
+                title: "Копировать", primaryAction: UIAction { [weak panel] _ in
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": body]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
+                    panel?.navigationItem.leftBarButtonItem?.title = "Скопировано"
+                })
+        }
+        let nav = UINavigationController(rootViewController: panel)
+        nav.modalPresentationStyle = .fullScreen
+        present(nav, animated: true)
     }
 
     private func updateIdle() {
@@ -275,6 +370,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     }
 
     private func clearGame() {
+        diagnosticButton.removeFromSuperview()
         web?.navigationDelegate = nil
         web?.stopLoading()
         web?.removeFromSuperview()
@@ -327,4 +423,65 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         if web == nil && presentedViewController == nil { choose() }
         else { super.touchesEnded(touches, with: event) }
     }
+}
+
+@MainActor
+private final class DiagnosticBridge: NSObject, WKScriptMessageHandler {
+    static let name = "blurDiagnostic"
+    weak var owner: Launcher?
+    init(_ owner: Launcher) { self.owner = owner }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == Self.name, message.frameInfo.isMainFrame,
+              let data = message.body as? [String: String] else { return }
+        owner?.receiveDiagnostic(data)
+    }
+
+    // Passive listeners only: does not replace fetch, XHR, game events or workers.
+    // URLs contain only path (local) or host (external); no queries or fragments.
+    static let script = #"""
+    (() => {
+      let count = 0;
+      const seen = new Set();
+      const url = raw => {
+        if (!raw) return "";
+        try {
+          const u = new URL(raw, location.href);
+          if (!["http:", "https:"].includes(u.protocol)) return u.protocol;
+          return u.origin === location.origin ? u.pathname : u.hostname;
+        } catch { return ""; }
+      };
+      const kind = error => {
+        const name = error && error.name;
+        return typeof name === "string" && /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? name : "Error";
+      };
+      const post = (type, target, info) => {
+        const item = { type, target: String(target || "").slice(0, 240), info: String(info || "").slice(0, 70) };
+        const key = JSON.stringify(item);
+        if (count >= 90 || seen.has(key)) return;
+        seen.add(key);
+        count++;
+        try { window.webkit.messageHandlers.blurDiagnostic.postMessage(item); } catch {}
+      };
+      addEventListener("securitypolicyviolation", e => {
+        post("csp", url(e.blockedURI), e.effectiveDirective);
+      });
+      addEventListener("error", e => {
+        if (e.target && e.target !== window) {
+          post("resource", url(e.target.currentSrc || e.target.src || e.target.href), "");
+          return;
+        }
+        post("js", url(e.filename), kind(e.error) + (e.lineno ? " · " + e.lineno : ""));
+      }, true);
+      addEventListener("unhandledrejection", e => post("promise", "", kind(e.reason)));
+      if (typeof PerformanceObserver === "function") try {
+        new PerformanceObserver(list => {
+          for (const e of list.getEntries()) if (e.responseStatus >= 400) {
+            post("http", url(e.name), e.responseStatus);
+          }
+        }).observe({ type: "resource", buffered: true });
+      } catch {}
+    })();
+    """#
 }

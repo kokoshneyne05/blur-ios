@@ -38,6 +38,7 @@ jobs:
       - name: Test server and folder selection
         run: |
           python3 Tests/test.py
+          if command -v node >/dev/null; then node Tests/diagnostic.mjs; fi
           bash Tests/search.sh
       - name: Resolve packages and build unsigned Release
         run: bash Scripts/build.sh
@@ -54,6 +55,7 @@ jobs:
           compression-level: 0
 
   release:
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:

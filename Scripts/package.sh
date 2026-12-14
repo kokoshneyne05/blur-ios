@@ -7,7 +7,7 @@ test -d "$app"
 plist="$app/Info.plist"
 plutil -lint "$plist" "$app/PrivacyInfo.xcprivacy"
 value() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
-test "$(value CFBundleIdentifier)" = com.personal.blurlauncher
+test "$(value CFBundleIdentifier)" = com.personal.blurlauncher.diagnostic
 test "$(value CFBundleShortVersionString)" = 1.0.0
 test "$(value CFBundleVersion)" = "${GITHUB_RUN_NUMBER:-1}"
 test "$(value MinimumOSVersion)" = 27.0

@@ -195,7 +195,7 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "BLUR/Info.plist";
 				MARKETING_VERSION = "1.0.0";
-				PRODUCT_BUNDLE_IDENTIFIER = "com.personal.blurlauncher";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.personal.blurlauncher.diagnostic";
 				PRODUCT_NAME = BLUR;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -234,7 +234,7 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "BLUR/Info.plist";
 				MARKETING_VERSION = "1.0.0";
-				PRODUCT_BUNDLE_IDENTIFIER = "com.personal.blurlauncher";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.personal.blurlauncher.diagnostic";
 				PRODUCT_NAME = BLUR;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;

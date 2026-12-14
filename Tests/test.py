@@ -26,8 +26,13 @@ s.blur_port.restype = c.c_ushort
 s.blur_stop.argtypes = s.blur_port.argtypes = s.blur_ready.argtypes = [c.c_void_p]
 s.blur_ready.restype = s.blur_valid_html.restype = c.c_bool
 s.blur_valid_html.argtypes = [c.c_char_p, c.c_char_p]
+diagnostics = []
+@c.CFUNCTYPE(None, c.c_ushort, c.c_int, c.c_char_p, c.c_bool)
+def diagnostic(port, status, path, alert):
+    diagnostics.append((port, status, path, alert))
+
 def start(port=0):
-    return s.blur_start(bytes(root), port, key.encode(), None)
+    return s.blur_start(bytes(root), port, key.encode(), c.cast(diagnostic, c.c_void_p))
 server = start()
 assert server and s.blur_ready(server), c.get_errno()
 port = s.blur_port(server)
@@ -54,6 +59,16 @@ try:
         assert not s.blur_valid_html(bytes(root), name.encode())
     for name in ("link","dir/secret","../secret","%2e%2e/secret","miss","/etc/passwd"):
         get(name,404)
+    get("tracks/missing.bin?private_token=secret", 404)
+    get("scripts/missing.js", 404, **{"Sec-Fetch-Dest": "script"})
+    for expected in [(port, 404, b"tracks/missing.bin", False), (port, 404, b"scripts/missing.js", True)]:
+        import time
+        for _ in range(100):
+            if expected in diagnostics:
+                break
+            time.sleep(.005)
+        assert expected in diagnostics, diagnostics
+    assert not any(b"private_token" in (d[2] or b"") for d in diagnostics)
     for name in ("a%00", "a%", "..%2fsecret","a%5cb"):
         get(name,400)
     get("",403,Cookie="")

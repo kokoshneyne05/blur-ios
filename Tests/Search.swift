@@ -33,10 +33,10 @@ struct SearchTests {
         try fm.removeItem(at: root.appendingPathComponent("index.html"))
         try add("index.html")
         try expect(["index.html"])
-        let listener = try Listener(root: root, preferred: 0) { _,_ in }
+        let listener = try Listener(root: root, preferred: 0) { _,_,_,_ in }
         precondition(listener.ready && listener.port > 0 && listener.token.count == 32)
         do {
-            _ = try Listener(root: root, preferred: listener.port) { _,_ in }
+            _ = try Listener(root: root, preferred: listener.port) { _,_,_,_ in }
             fatalError("Port collision was ignored")
         } catch LaunchError.busy {}
         print("Swift listener lifecycle, busy port passed")

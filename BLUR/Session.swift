@@ -73,11 +73,12 @@ final class Session {
         try Listener(root: folder.root, preferred: preferred, owner: folder, failure: reportFailure)
     }
 
-    private static let reportFailure: BlurFailure = { port, status in
-        log.error("Local resource failure, HTTP \(status)")
+    private static let reportFailure: BlurFailure = { port, status, path, alert in
+        // Copy the server-owned string synchronously before the C worker returns.
+        let relative = path.flatMap { String(validatingUTF8: $0) }.map { String($0.prefix(240)) } ?? ""
         Task { @MainActor in
             NotificationCenter.default.post(name: .blurFailure, object: nil,
-                                             userInfo: ["port":port, "status":status])
+                     userInfo: ["port":port, "status":status, "path":relative, "alert":alert])
         }
     }
 }
