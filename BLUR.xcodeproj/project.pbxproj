@@ -1,0 +1,260 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		B00000000000000000000001 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = B00000000000000000000002;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (ru, en, Base, );
+			mainGroup = B00000000000000000000003;
+			productRefGroup = B00000000000000000000004;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (B00000000000000000000005, );
+		};
+		B00000000000000000000003 = {
+			isa = PBXGroup;
+			children = (B00000000000000000000006, B00000000000000000000004, );
+			sourceTree = "<group>";
+		};
+		B00000000000000000000004 = {
+			isa = PBXGroup;
+			children = (B00000000000000000000007, );
+			name = Products;
+			sourceTree = "<group>";
+		};
+		B00000000000000000000005 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B00000000000000000000008;
+			buildPhases = (B00000000000000000000009, B0000000000000000000000A, B0000000000000000000000B, );
+			buildRules = ();
+			dependencies = ();
+			name = BLUR;
+			productName = BLUR;
+			productReference = B00000000000000000000007;
+			productType = "com.apple.product-type.application";
+		};
+		B00000000000000000000007 = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.application";
+			includeInIndex = 0;
+			path = "BLUR.app";
+			sourceTree = "BUILT_PRODUCTS_DIR";
+		};
+		B00000000000000000000014 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Listener.swift";
+			sourceTree = "<group>";
+		};
+		B00000000000000000000028 = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000014;
+		};
+		B00000000000000000000015 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "App.swift";
+			sourceTree = "<group>";
+		};
+		B00000000000000000000029 = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000015;
+		};
+		B00000000000000000000016 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Launcher.swift";
+			sourceTree = "<group>";
+		};
+		B0000000000000000000002A = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000016;
+		};
+		B00000000000000000000017 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Library.swift";
+			sourceTree = "<group>";
+		};
+		B0000000000000000000002B = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000017;
+		};
+		B00000000000000000000018 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.swift";
+			path = "Session.swift";
+			sourceTree = "<group>";
+		};
+		B0000000000000000000002C = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000018;
+		};
+		B00000000000000000000019 = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.c.c";
+			path = "Server.c";
+			sourceTree = "<group>";
+		};
+		B0000000000000000000002D = {
+			isa = PBXBuildFile;
+			fileRef = B00000000000000000000019;
+		};
+		B0000000000000000000001A = {
+			isa = PBXFileReference;
+			lastKnownFileType = "sourcecode.c.h";
+			path = "Server.h";
+			sourceTree = "<group>";
+		};
+		B0000000000000000000001B = {
+			isa = PBXFileReference;
+			lastKnownFileType = "folder.assetcatalog";
+			path = "Assets.xcassets";
+			sourceTree = "<group>";
+		};
+		B0000000000000000000002F = {
+			isa = PBXBuildFile;
+			fileRef = B0000000000000000000001B;
+		};
+		B0000000000000000000001C = {
+			isa = PBXFileReference;
+			lastKnownFileType = "text.plist.xml";
+			path = "Info.plist";
+			sourceTree = "<group>";
+		};
+		B0000000000000000000001D = {
+			isa = PBXFileReference;
+			lastKnownFileType = "text.xml";
+			path = "PrivacyInfo.xcprivacy";
+			sourceTree = "<group>";
+		};
+		B00000000000000000000031 = {
+			isa = PBXBuildFile;
+			fileRef = B0000000000000000000001D;
+		};
+		B00000000000000000000006 = {
+			isa = PBXGroup;
+			children = (B00000000000000000000014, B00000000000000000000015, B00000000000000000000016, B00000000000000000000017, B00000000000000000000018, B00000000000000000000019, B0000000000000000000001A, B0000000000000000000001B, B0000000000000000000001C, B0000000000000000000001D, );
+			path = BLUR;
+			sourceTree = "<group>";
+		};
+		B00000000000000000000009 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B00000000000000000000028, B00000000000000000000029, B0000000000000000000002A, B0000000000000000000002B, B0000000000000000000002C, B0000000000000000000002D, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B0000000000000000000000A = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B0000000000000000000000B = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B0000000000000000000002F, B00000000000000000000031, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B0000000000000000000000C = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = "27.0";
+				SWIFT_VERSION = "6.0";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				ARCHS = arm64;
+				ONLY_ACTIVE_ARCH = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				GCC_OPTIMIZATION_LEVEL = 0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+			};
+		};
+		B0000000000000000000000E = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "BLUR/Info.plist";
+				MARKETING_VERSION = "1.0.0";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.personal.blurlauncher";
+				PRODUCT_NAME = BLUR;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				SWIFT_OBJC_BRIDGING_HEADER = "BLUR/Server.h";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			};
+		};
+		B0000000000000000000000D = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = "27.0";
+				SWIFT_VERSION = "6.0";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				ARCHS = arm64;
+				ONLY_ACTIVE_ARCH = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				GCC_OPTIMIZATION_LEVEL = s;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+			};
+		};
+		B0000000000000000000000F = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "BLUR/Info.plist";
+				MARKETING_VERSION = "1.0.0";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.personal.blurlauncher";
+				PRODUCT_NAME = BLUR;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				SWIFT_OBJC_BRIDGING_HEADER = "BLUR/Server.h";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			};
+		};
+		B00000000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B0000000000000000000000C, B0000000000000000000000D, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B00000000000000000000008 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B0000000000000000000000E, B0000000000000000000000F, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = B00000000000000000000001;
+}

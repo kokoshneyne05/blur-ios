@@ -1,0 +1,93 @@
+name: BLUR iPhone Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    outputs:
+      artifact: BLUR-${{ github.run_number }}-${{ github.run_attempt }}
+      xcode: ${{ steps.tools.outputs.xcode }}
+      sdk: ${{ steps.tools.outputs.sdk }}
+      sha: ${{ steps.package.outputs.sha }}
+      size: ${{ steps.package.outputs.size }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify Xcode, SDK and compiler
+        id: tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcode=$(xcodebuild -version | awk '/^Xcode / {print $2}')
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          [[ "$xcode" == 27.* && "$sdk" == 27.* ]]
+          xcrun swiftc --version
+          xcrun swiftc --version | awk '/Swift version/ { split($4,v,"."); ok = v[1]+0>6 || (v[1]==6 && v[2]+0>=4) } END { exit !ok }'
+          echo "xcode=$xcode" >> "$GITHUB_OUTPUT"
+          echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+          echo "iOS SDK $sdk"
+      - name: Test server and folder selection
+        run: |
+          python3 Tests/test.py
+          bash Tests/search.sh
+      - name: Resolve packages and build unsigned Release
+        run: bash Scripts/build.sh
+      - name: Verify and package IPA
+        id: package
+        run: bash Scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BLUR-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            dist/BLUR.ipa
+            dist/BLUR.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: artifacts
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          XCODE: ${{ needs.build.outputs.xcode }}
+          SDK: ${{ needs.build.outputs.sdk }}
+          SHA: ${{ needs.build.outputs.sha }}
+          SIZE: ${{ needs.build.outputs.size }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -c BLUR.ipa.sha256
+          echo "$SHA  BLUR.ipa" | sha256sum -c -
+          test "$(stat -c %s BLUR.ipa)" = "$SIZE"
+          tag="v1.0.0-build.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          cat > notes.md <<END
+          BLUR 1.0.0 · сборка $GITHUB_RUN_NUMBER · попытка $GITHUB_RUN_ATTEMPT
+
+          iPhone ARM64 · iOS 27.0 и выше · Xcode $XCODE · iOS SDK $SDK
+
+          Размер $SIZE байт
+
+          SHA-256 $SHA
+
+          IPA не подписан. Перед установкой подпишите приложение. Игровые файлы в него не входят.
+          END
+          gh release create "$tag" BLUR.ipa BLUR.ipa.sha256 --target "$GITHUB_SHA" --title "BLUR $tag" --notes-file notes.md
