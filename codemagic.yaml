@@ -1,0 +1,24 @@
+workflows:
+  blur-diagnostics:
+    name: BLUR Diagnostics (unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    environment:
+      xcode: latest
+    scripts:
+      - name: Verify Xcode, test, build and package
+        script: |
+          set -euo pipefail
+          xcodebuild -version | grep -q '^Xcode 27\.'
+          xcrun --sdk iphoneos --show-sdk-version | grep -q '^27\.'
+          export RUNNER_TEMP="$(mktemp -d)"
+          export GITHUB_RUN_NUMBER="${BUILD_NUMBER:-5}"
+          python3 Tests/test.py
+          bash Tests/search.sh
+          if command -v node >/dev/null; then node Tests/diagnostic.mjs; fi
+          bash Scripts/build.sh
+          bash Scripts/package.sh
+          (cd dist && shasum -a 256 -c BLUR.ipa.sha256)
+    artifacts:
+      - dist/BLUR.ipa
+      - dist/BLUR.ipa.sha256
