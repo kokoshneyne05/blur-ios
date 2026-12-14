@@ -274,7 +274,8 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
 
     fileprivate func receiveDiagnostic(_ item: [String: String]) {
         let categories = ["csp": "Заблокировано политикой", "resource": "Ресурс не загрузился",
-                          "promise": "Асинхронная ошибка", "js": "Ошибка игры", "http": "HTTP из WebKit"]
+                          "promise": "Асинхронная ошибка", "js": "Ошибка игры", "http": "HTTP из WebKit",
+                          "json": "Не удалось разобрать JSON", "context": "Перед ошибкой"]
         guard let type = item["type"], let label = categories[type], session != nil else { return }
         record(([label] + [item["target"], item["info"]].compactMap { $0 }.filter { !$0.isEmpty })
             .joined(separator: " · "))
@@ -282,7 +283,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
 
     private func record(_ value: String) {
         guard diagnostics.count < 90 else { return }
-        let line = String(value.prefix(320))
+        let line = String(value.prefix(510))
             .components(separatedBy: CharacterSet.controlCharacters).joined(separator: " ")
         guard !line.isEmpty, !diagnostics.contains(where: { $0.hasSuffix("  " + line) }) else { return }
         diagnostics.append(String(format: "%5.1f с", max(0, Date().timeIntervalSince(diagnosticStart))) + "  " + line)
@@ -438,7 +439,7 @@ private final class DiagnosticBridge: NSObject, WKScriptMessageHandler {
         owner?.receiveDiagnostic(data)
     }
 
-    // Passive listeners only: does not replace fetch, XHR, game events or workers.
+    // Observe browser errors; rethrow JSON parse failures unchanged. No request interception.
     // URLs contain only path (local) or host (external); no queries or fragments.
     static let script = #"""
     (() => {
@@ -446,6 +447,7 @@ private final class DiagnosticBridge: NSObject, WKScriptMessageHandler {
       const seen = new Set();
       const url = raw => {
         if (!raw) return "";
+        if (["inline", "eval", "wasm-eval"].includes(raw)) return raw;
         try {
           const u = new URL(raw, location.href);
           if (!["http:", "https:"].includes(u.protocol)) return u.protocol;
@@ -457,12 +459,49 @@ private final class DiagnosticBridge: NSObject, WKScriptMessageHandler {
         return typeof name === "string" && /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? name : "Error";
       };
       const post = (type, target, info) => {
-        const item = { type, target: String(target || "").slice(0, 240), info: String(info || "").slice(0, 70) };
+        const item = { type, target: String(target || "").slice(0, 240), info: String(info || "").slice(0, 230) };
         const key = JSON.stringify(item);
         if (count >= 90 || seen.has(key)) return;
         seen.add(key);
         count++;
         try { window.webkit.messageHandlers.blurDiagnostic.postMessage(item); } catch {}
+      };
+      const details = (error, fallback, line, column) => {
+        let message = typeof (error && error.message) === "string" ? error.message : (fallback || "");
+        const html = /(?:doctype|unexpected token\s*['"]?<|not valid json.*<)/i.test(message);
+        message = String(message).slice(0, 800)
+          .replace(/https?:\/\/[^\s"'<>]+/gi, "[URL]")
+          .replace(/(["'`])[\s\S]*?\1/g, "[…]")
+          .replace(/[\r\n\t]/g, " ").slice(0, 135);
+        let locationHint = line ? " · " + line + (column ? ":" + column : "") : "";
+        if (!locationHint && typeof (error && error.stack) === "string") {
+          const frame = /(?:@|\()?(https?:\/\/[^\s)]+?):(\d+):(\d+)/.exec(error.stack.slice(0, 3000));
+          if (frame) locationHint = " · " + url(frame[1]) + ":" + frame[2] + ":" + frame[3];
+        }
+        return kind(error) + (html ? " · похоже на HTML вместо JSON/JS" : "")
+          + (message ? " · " + message : "") + locationHint;
+      };
+      const context = () => {
+        try {
+          const recent = performance.getEntriesByType("resource")
+            .filter(e => ["fetch", "xmlhttprequest", "script"].includes(e.initiatorType))
+            .slice(-5);
+          for (const e of recent) post("context", url(e.name),
+            e.initiatorType + (e.responseStatus ? " · HTTP " + e.responseStatus : ""));
+        } catch {}
+      };
+      const originalParse = JSON.parse;
+      JSON.parse = function (text, reviver) {
+        try { return Reflect.apply(originalParse, this, arguments); }
+        catch (error) {
+          try {
+            if (kind(error) === "SyntaxError") {
+              post("json", "", details(error));
+              context();
+            }
+          } catch {}
+          throw error;
+        }
       };
       addEventListener("securitypolicyviolation", e => {
         post("csp", url(e.blockedURI), e.effectiveDirective);
@@ -472,9 +511,13 @@ private final class DiagnosticBridge: NSObject, WKScriptMessageHandler {
           post("resource", url(e.target.currentSrc || e.target.src || e.target.href), "");
           return;
         }
-        post("js", url(e.filename), kind(e.error) + (e.lineno ? " · " + e.lineno : ""));
+        post("js", url(e.filename), details(e.error, e.message, e.lineno, e.colno));
+        if (kind(e.error) === "SyntaxError") context();
       }, true);
-      addEventListener("unhandledrejection", e => post("promise", "", kind(e.reason)));
+      addEventListener("unhandledrejection", e => {
+        post("promise", "", details(e.reason));
+        if (kind(e.reason) === "SyntaxError") context();
+      });
       if (typeof PerformanceObserver === "function") try {
         new PerformanceObserver(list => {
           for (const e of list.getEntries()) if (e.responseStatus >= 400) {
