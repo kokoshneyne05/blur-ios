@@ -25,6 +25,17 @@ assert.throws(() => runInNewContext('JSON.parse("<!doctype html>")',env),
 assert.equal(captured[4].type,'json');
 assert.ok(captured[4].info.includes('HTML вместо JSON/JS'));
 assert.equal(runInNewContext('JSON.parse("42")',env),42);
+events.error({target:window,filename:'/blur_server/engine/race.js?token=secret',lineno:12,colno:3,
+  error:{name:'SyntaxError',message:"Importing binding name 'loadRace' is not found."}});
+assert.equal(captured.at(-1).target,'/blur_server/engine/race.js');
+assert.equal(captured.at(-1).info,'SyntaxError · Importing binding name loadRace is not found. · 12:3');
+events.unhandledrejection({reason:{name:'SyntaxError',
+  message:'Importing binding name "режимГонки" is not found.',
+  stack:'module@http://127.0.0.1:8888/blur_server/engine/start.js:42:8'}});
+assert.equal(captured.at(-1).info,'SyntaxError · Importing binding name режимГонки is not found. · /blur_server/engine/start.js:42:8');
+events.error({target:window,error:{name:'SyntaxError',
+  message:"Importing binding name 'private data secret' is not found."}});
+assert.equal(captured.at(-1).info,'SyntaxError · Importing binding name […] is not found.');
 for (let i=0;i<100;i++) events.error({target:{src:'/tracks/t'+i}});
 assert.equal(captured.length,90);
 assert.ok(!JSON.stringify(captured).includes('secret'));

@@ -469,10 +469,15 @@ private final class DiagnosticBridge: NSObject, WKScriptMessageHandler {
       const details = (error, fallback, line, column) => {
         let message = typeof (error && error.message) === "string" ? error.message : (fallback || "");
         const html = /(?:doctype|unexpected token\s*['"]?<|not valid json.*<)/i.test(message);
-        message = String(message).slice(0, 800)
-          .replace(/https?:\/\/[^\s"'<>]+/gi, "[URL]")
-          .replace(/(["'`])[\s\S]*?\1/g, "[…]")
-          .replace(/[\r\n\t]/g, " ").slice(0, 135);
+        const importBinding = kind(error) === "SyntaxError"
+          ? /^(?:SyntaxError:\s*)?Importing binding name (["'`])([$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]{0,79})\1 is not found\.?$/u.exec(message)
+          : null;
+        message = importBinding
+          ? "Importing binding name " + importBinding[2] + " is not found."
+          : String(message).slice(0, 800)
+            .replace(/https?:\/\/[^\s"'<>]+/gi, "[URL]")
+            .replace(/(["'`])[\s\S]*?\1/g, "[…]")
+            .replace(/[\r\n\t]/g, " ").slice(0, 135);
         let locationHint = line ? " · " + line + (column ? ":" + column : "") : "";
         if (!locationHint && typeof (error && error.stack) === "string") {
           const frame = /(?:@|\()?(https?:\/\/[^\s)]+?):(\d+):(\d+)/.exec(error.stack.slice(0, 3000));
