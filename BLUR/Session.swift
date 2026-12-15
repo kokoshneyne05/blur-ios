@@ -21,6 +21,30 @@ struct Selection: Codable, Sendable {
     }
 }
 
+struct SavedGame: Codable, Sendable {
+    let id: UUID
+    var title: String
+    var selection: Selection
+    var folderKey: String?
+}
+
+enum GameShelf {
+    static func read(from defaults: UserDefaults = .standard) -> [SavedGame] {
+        if let data = defaults.data(forKey: "game-shelf-v1"),
+           let games = try? PropertyListDecoder().decode([SavedGame].self, from: data) {
+            return games
+        }
+        guard let old = Selection.saved else { return [] }
+        let games = [SavedGame(id: UUID(), title: "BLUR", selection: old, folderKey: nil)]
+        try? write(games, to: defaults)
+        return games
+    }
+
+    static func write(_ games: [SavedGame], to defaults: UserDefaults = .standard) throws {
+        defaults.set(try PropertyListEncoder().encode(games), forKey: "game-shelf-v1")
+    }
+}
+
 // One scope per open folder, retained by the server until its final client has stopped.
 final class Folder: Sendable {
     let root: URL
@@ -71,6 +95,18 @@ final class Session {
 
     static func start(_ folder: Folder, preferred: UInt16) throws -> Listener {
         try Listener(root: folder.root, preferred: preferred, owner: folder, failure: reportFailure)
+    }
+
+    static func start(_ folder: Folder, preferred: UInt16, excluding reserved: Set<UInt16>) throws -> Listener {
+        if preferred != 0 {
+            guard !reserved.contains(preferred) else { throw LaunchError.busy }
+            return try start(folder, preferred: preferred)
+        }
+        for _ in 0..<24 {
+            let listener = try start(folder, preferred: 0)
+            if !reserved.contains(listener.port) { return listener }
+        }
+        throw LaunchError.busy
     }
 
     private static let reportFailure: BlurFailure = { port, status in

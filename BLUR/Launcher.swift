@@ -11,7 +11,7 @@ private func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T)
 }
 
 @MainActor
-final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDelegate {
+final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDelegate, UITableViewDataSource, UITableViewDelegate {
     static let shortcut = "com.personal.blurlauncher.choose"
     var pickOnLaunch = false
     private var started = false
@@ -23,7 +23,12 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     private var session: Session?
     private var web: WKWebView?
     private var retryAction: (() -> Void)?
-    private var tryingNewFolder = false
+    private var games: [SavedGame] = []
+    private var currentGame: UUID?
+    private let shelf = UIView()
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let empty = UILabel()
+    private var backButton: UIButton?
     private var firstMissingScript = false
 
     override var prefersStatusBarHidden: Bool { true }
@@ -33,6 +38,8 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        games = GameShelf.read()
+        installShelf()
         NotificationCenter.default.addObserver(self, selector: #selector(localFailure(_:)),
                                                name: .blurFailure, object: nil)
     }
@@ -41,7 +48,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         super.viewDidAppear(animated)
         if !started {
             started = true
-            if pickOnLaunch { choose() } else { restore() }
+            if pickOnLaunch { choose() }
         } else {
             showPending()
         }
@@ -83,35 +90,29 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     }
 
     private func resumePrevious() {
-        if playing, web != nil {
-            retryAction = { [weak self] in self?.restore() }
+        if let currentGame, playing {
+            retryAction = { [weak self] in self?.restore(currentGame) }
             showPending()
-            return
-        }
-        if Selection.saved != nil { restore() }
-        else {
-            let box = UIAlertController(title: "BLUR", message: "Выберите папку с игрой, чтобы запустить BLUR.", preferredStyle: .alert)
-            box.addAction(UIAlertAction(title: "Выбрать папку", style: .default) { [weak self] _ in self?.choose() })
-            present(box, animated: true)
+        } else {
+            showShelf()
         }
     }
 
-    private func restore() {
-        tryingNewFolder = false
-        guard let selection = Selection.saved else { choose(); return }
+    private func restore(_ id: UUID) {
+        guard let game = games.first(where: { $0.id == id }) else { showShelf(); return }
+        let selection = game.selection
         operation?.cancel()
-        retryAction = { [weak self] in self?.restore() }
+        retryAction = { [weak self] in self?.restore(id) }
         operation = Task { [weak self] in
             do {
                 let folder = try await background { try Folder.restore(selection) }
                 try Task.checkCancellation()
-                self?.open(folder, selection.file, preferred: selection.port)
+                self?.open(folder, selection.file, gameID: id, preferred: selection.port)
             } catch { if !Task.isCancelled { self?.fail(.access) } }
         }
     }
 
     private func scan(_ url: URL) {
-        tryingNewFolder = true
         operation?.cancel()
         retryAction = { [weak self] in self?.scan(url) }
         operation = Task { [weak self] in
@@ -135,30 +136,34 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         }
     }
 
-    private func open(_ folder: Folder, _ file: String, preferred: UInt16? = nil) {
+    private func open(_ folder: Folder, _ file: String, gameID: UUID? = nil, preferred: UInt16? = nil) {
         operation?.cancel()
-        let port = preferred ?? UInt16(clamping: UserDefaults.standard.integer(forKey: folder.portKey))
-        retryAction = { [weak self] in self?.open(folder, file, preferred: port) }
+        let existing = games.first { $0.selection.file == file &&
+            ($0.folderKey == folder.portKey || $0.selection.bookmark == folder.bookmark) }
+        let id = gameID ?? existing?.id ?? UUID()
+        let port = preferred ?? existing?.selection.port ?? 0
+        let reserved = Set<UInt16>(games.compactMap { $0.id == id ? nil : $0.selection.port })
+        retryAction = { [weak self] in self?.open(folder, file, gameID: id, preferred: port) }
         operation = Task { [weak self] in
             do {
                 try await background { try Library.validate(folder.root, file) }
                 try Task.checkCancellation()
                 guard let self else { return }
                 clearGame()
-                let listener = try await background { try Session.start(folder, preferred: port) }
+                let listener = try await background { try Session.start(folder, preferred: port, excluding: reserved) }
                 try Task.checkCancellation()
-                try await load(Session(folder, file, listener: listener))
+                try await load(Session(folder, file, listener: listener), gameID: id)
             } catch {
                 if !Task.isCancelled {
                     self?.fail(error as? LaunchError ?? .load, alternate: { [weak self] in
-                        self?.open(folder, file, preferred: 0)
+                        self?.open(folder, file, gameID: id, preferred: 0)
                     })
                 }
             }
         }
     }
 
-    private func load(_ next: Session) async throws {
+    private func load(_ next: Session, gameID: UUID) async throws {
         let url = try Library.address(next.port, next.file)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
@@ -173,6 +178,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         try Task.checkCancellation()
         guard next.ready else { throw LaunchError.server }
         session = next
+        currentGame = gameID
         let browser = WKWebView(frame: view.bounds, configuration: config)
         browser.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         browser.isOpaque = false
@@ -186,6 +192,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         browser.navigationDelegate = self
         web = browser
         view.addSubview(browser)
+        installBackButton()
         firstMissingScript = false
         loading = true
         updateIdle()
@@ -211,15 +218,26 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView === web, let session else { return }
+        guard webView === web, let session, let id = currentGame else { return }
+        var revised = games
+        let selection = Selection(bookmark: session.folder.bookmark, file: session.file, port: session.port)
+        if let index = revised.firstIndex(where: { $0.id == id }) {
+            revised[index].selection = selection
+            revised[index].folderKey = session.folder.portKey
+        } else {
+            let base = session.folder.root.lastPathComponent
+            let title = revised.contains(where: { $0.title == base }) ? base + " · " + session.file : base
+            revised.append(SavedGame(id: id, title: title, selection: selection, folderKey: session.folder.portKey))
+        }
         do {
-            try Selection(bookmark: session.folder.bookmark, file: session.file, port: session.port).save(for: session.folder)
+            try GameShelf.write(revised)
+            games = revised
+            refreshShelf()
         } catch { fail(.access); return }
         loading = false
-        tryingNewFolder = false
         playing = true
         updateIdle()
-        retryAction = { [weak self] in self?.restore() }
+        retryAction = { [weak self] in self?.restore(id) }
         if firstMissingScript { firstMissingScript = false; fail(.resource) }
     }
 
@@ -267,7 +285,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
             do {
                 try await background { try Library.validate(folder.root, file) }
                 guard let self, let current, self.session === current else { return }
-                if !current.ready { self.restore() }
+                if !current.ready, let id = self.currentGame { self.restore(id) }
             } catch {
                 if let current, self?.session === current { self?.fail(error as? LaunchError ?? .access) }
             }
@@ -279,6 +297,9 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         web?.stopLoading()
         web?.removeFromSuperview()
         web = nil
+        backButton?.removeFromSuperview()
+        backButton = nil
+        currentGame = nil
         session = nil
         playing = false
         loading = false
@@ -311,20 +332,128 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         if let alternate { box.addAction(UIAlertAction(title: "Другой порт", style: .default) { _ in alternate() }) }
         box.addAction(UIAlertAction(title: "Выбрать другую папку", style: .default) { [weak self] _ in self?.choose() })
         box.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in
-            guard let self else { return }
-            retryAction = nil
-            if playing || tryingNewFolder {
-                resumePrevious()
-            } else {
-                clearGame()
-                choose()
-            }
+            self?.showShelf()
         })
         present(box, animated: true)
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if web == nil && presentedViewController == nil { choose() }
-        else { super.touchesEnded(touches, with: event) }
+    private func installShelf() {
+        shelf.backgroundColor = UIColor(red: 0.045, green: 0.055, blue: 0.075, alpha: 1)
+        shelf.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(shelf)
+        let area = shelf.safeAreaLayoutGuide
+        let title = UILabel()
+        title.text = "Библиотека игр"
+        title.font = .preferredFont(forTextStyle: .largeTitle)
+        title.textColor = .white
+        title.adjustsFontForContentSizeCategory = true
+        var addStyle = UIButton.Configuration.filled()
+        addStyle.title = "Добавить игру"
+        addStyle.image = UIImage(systemName: "plus")
+        addStyle.imagePadding = 7
+        let add = UIButton(configuration: addStyle, primaryAction: UIAction { [weak self] _ in self?.choose() })
+        let header = UIStackView(arrangedSubviews: [title, UIView(), add])
+        header.alignment = .center
+        header.spacing = 12
+
+        table.backgroundColor = .clear
+        table.separatorColor = UIColor.white.withAlphaComponent(0.13)
+        table.dataSource = self
+        table.delegate = self
+        table.rowHeight = UITableView.automaticDimension
+        table.estimatedRowHeight = 62
+        empty.text = "Выбери папку с распакованной HTML-игрой"
+        empty.textAlignment = .center
+        empty.textColor = .lightGray
+        empty.font = .preferredFont(forTextStyle: .body)
+        empty.numberOfLines = 0
+
+        for child in [header as UIView, table, empty] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            shelf.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            shelf.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            shelf.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            shelf.topAnchor.constraint(equalTo: view.topAnchor),
+            shelf.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            header.topAnchor.constraint(equalTo: area.topAnchor, constant: 12),
+            header.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 20),
+            header.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -20),
+            table.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
+            table.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            table.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+            empty.centerXAnchor.constraint(equalTo: table.centerXAnchor),
+            empty.centerYAnchor.constraint(equalTo: table.centerYAnchor),
+            empty.widthAnchor.constraint(lessThanOrEqualTo: table.widthAnchor, multiplier: 0.9)
+        ])
+        refreshShelf()
+    }
+
+    private func refreshShelf() {
+        empty.isHidden = !games.isEmpty
+        table.reloadData()
+    }
+
+    private func installBackButton() {
+        var config = UIButton.Configuration.filled()
+        config.image = UIImage(systemName: "square.grid.2x2")
+        config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.82)
+        config.baseForegroundColor = .white
+        config.cornerStyle = .capsule
+        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.confirmExit() })
+        button.accessibilityLabel = "Вернуться к списку игр"
+        button.translatesAutoresizingMaskIntoConstraints = false
+        backButton = button
+        view.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -10),
+            button.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+    }
+
+    private func confirmExit() {
+        let prompt = UIAlertController(title: "Вернуться к играм?",
+            message: "Текущая игра закроется. Несохранённый прогресс может потеряться.",
+            preferredStyle: .alert)
+        prompt.addAction(UIAlertAction(title: "Продолжить игру", style: .cancel))
+        prompt.addAction(UIAlertAction(title: "К списку игр", style: .default) { [weak self] _ in self?.showShelf() })
+        present(prompt, animated: true)
+    }
+
+    private func showShelf() {
+        operation?.cancel()
+        pendingFailure = nil
+        retryAction = nil
+        clearGame()
+        refreshShelf()
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { games.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let game = games[indexPath.row]
+        let cell = tableView.dequeueReusableCell(withIdentifier: "game")
+            ?? UITableViewCell(style: .default, reuseIdentifier: "game")
+        var content = UIListContentConfiguration.subtitleCell()
+        content.text = game.title
+        content.secondaryText = game.selection.file
+        content.textProperties.color = .white
+        content.secondaryTextProperties.color = .lightGray
+        content.image = UIImage(systemName: "gamecontroller.fill")
+        content.imageProperties.tintColor = .systemCyan
+        cell.contentConfiguration = content
+        cell.backgroundColor = .clear
+        cell.accessoryType = .disclosureIndicator
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard games.indices.contains(indexPath.row) else { return }
+        restore(games[indexPath.row].id)
     }
 }
