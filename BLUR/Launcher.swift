@@ -30,6 +30,9 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     private let empty = UILabel()
     private var backButton: UIButton?
     private var firstMissingScript = false
+    private var diagnostics: [String] = []
+    private var diagnosticStart = Date()
+    private let diagnosticButton = UIButton(type: .system)
 
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -168,6 +171,9 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         let url = try Library.address(next.port, next.file)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        config.userContentController.add(DiagnosticBridge(self), name: DiagnosticBridge.name)
+        config.userContentController.addUserScript(WKUserScript(
+            source: DiagnosticBridge.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         if let endpoint {
             let encoded = try JSONEncoder().encode(endpoint.url.absoluteString)
             let literal = String(decoding: encoded, as: UTF8.self)
@@ -215,6 +221,9 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         web = browser
         view.addSubview(browser)
         installBackButton()
+        diagnostics.removeAll(keepingCapacity: true)
+        diagnosticStart = Date()
+        installDiagnosticButton()
         firstMissingScript = false
         loading = true
         updateIdle()
@@ -273,6 +282,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
 
     private func navigationFailed(_ browser: WKWebView, _ error: Error) {
         guard browser === web, (error as? URLError)?.code != .cancelled else { return }
+        record("WebKit · код \((error as NSError).code)")
         log.error("Navigation failed: \((error as NSError).code)")
         fail(.load)
     }
@@ -286,9 +296,91 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     @objc private func localFailure(_ notification: Notification) {
         guard let port = notification.userInfo?["port"] as? UInt16, port == session?.port,
               let status = notification.userInfo?["status"] as? Int32 else { return }
+        record("Локальный сервер · HTTP \(status)")
         if status == 404 {
             if loading { firstMissingScript = true }
         } else { fail(status == 503 ? .server : .resource) }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        if web != nil { record("iOS: мало доступной памяти") }
+    }
+
+    fileprivate func receiveDiagnostic(_ item: [String: String]) {
+        let categories = ["csp": "Заблокировано политикой", "resource": "Ресурс не загрузился",
+                          "promise": "Асинхронная ошибка", "js": "Ошибка игры", "http": "HTTP из WebKit",
+                          "json": "Не удалось разобрать JSON", "context": "Перед ошибкой"]
+        guard let type = item["type"], let label = categories[type], session != nil else { return }
+        record(([label] + [item["target"], item["info"]].compactMap { $0 }.filter { !$0.isEmpty })
+            .joined(separator: " · "))
+    }
+
+    private func record(_ value: String) {
+        guard diagnostics.count < 90 else { return }
+        let line = String(value.prefix(510))
+            .components(separatedBy: CharacterSet.controlCharacters).joined(separator: " ")
+        guard !line.isEmpty, !diagnostics.contains(where: { $0.hasSuffix("  " + line) }) else { return }
+        diagnostics.append(String(format: "%5.1f с", max(0, Date().timeIntervalSince(diagnosticStart))) + "  " + line)
+        diagnosticButton.configuration?.title = "Лог \(diagnostics.count)"
+    }
+
+    private func installDiagnosticButton() {
+        diagnosticButton.removeFromSuperview()
+        guard let backButton else { return }
+        var style = UIButton.Configuration.filled()
+        style.title = "Лог"
+        style.image = UIImage(systemName: "list.bullet.rectangle")
+        style.imagePadding = 5
+        style.buttonSize = .small
+        style.baseBackgroundColor = UIColor.black.withAlphaComponent(0.82)
+        style.baseForegroundColor = .white
+        diagnosticButton.configuration = style
+        diagnosticButton.accessibilityLabel = "Диагностика гонки"
+        diagnosticButton.removeTarget(self, action: #selector(showDiagnostics), for: .touchUpInside)
+        diagnosticButton.addTarget(self, action: #selector(showDiagnostics), for: .touchUpInside)
+        diagnosticButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(diagnosticButton)
+        NSLayoutConstraint.activate([
+            diagnosticButton.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
+            diagnosticButton.trailingAnchor.constraint(equalTo: backButton.leadingAnchor, constant: -8),
+            diagnosticButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 38)
+        ])
+    }
+
+    @objc private func showDiagnostics() {
+        guard presentedViewController == nil else { return }
+        let panel = UIViewController()
+        panel.title = "Диагностика BLUR"
+        panel.view.backgroundColor = .systemBackground
+        let box = UITextView()
+        box.isEditable = false
+        box.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        let body = diagnostics.isEmpty
+            ? "Пока нет ошибок. Закрой журнал, повтори ошибку и открой журнал снова."
+            : diagnostics.joined(separator: "\n")
+        box.text = body + "\n\nЗаписи хранятся только в этой сессии. Ничего не отправляется автоматически."
+        box.translatesAutoresizingMaskIntoConstraints = false
+        panel.view.addSubview(box)
+        NSLayoutConstraint.activate([
+            box.topAnchor.constraint(equalTo: panel.view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            box.leadingAnchor.constraint(equalTo: panel.view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            box.trailingAnchor.constraint(equalTo: panel.view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            box.bottomAnchor.constraint(equalTo: panel.view.safeAreaLayoutGuide.bottomAnchor)
+        ])
+        panel.navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "Закрыть", primaryAction: UIAction { [weak panel] _ in panel?.dismiss(animated: true) })
+        if !diagnostics.isEmpty {
+            panel.navigationItem.leftBarButtonItem = UIBarButtonItem(
+                title: "Копировать", primaryAction: UIAction { [weak panel] _ in
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": body]],
+                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
+                    panel?.navigationItem.leftBarButtonItem?.title = "Скопировано"
+                })
+        }
+        let nav = UINavigationController(rootViewController: panel)
+        nav.modalPresentationStyle = .fullScreen
+        present(nav, animated: true)
     }
 
     private func updateIdle() {
@@ -321,6 +413,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         web = nil
         backButton?.removeFromSuperview()
         backButton = nil
+        diagnosticButton.removeFromSuperview()
         currentGame = nil
         session = nil
         playing = false
@@ -515,4 +608,111 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         guard games.indices.contains(indexPath.row) else { return }
         restore(games[indexPath.row].id)
     }
+}
+
+private final class DiagnosticBridge: NSObject, WKScriptMessageHandler {
+    static let name = "blurDiagnostic"
+    weak var owner: Launcher?
+    init(_ owner: Launcher) { self.owner = owner }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == Self.name, message.frameInfo.isMainFrame,
+              let data = message.body as? [String: String] else { return }
+        owner?.receiveDiagnostic(data)
+    }
+
+    // Observe browser errors; rethrow JSON parse failures unchanged. No request interception.
+    // URLs contain only path (local) or host (external); no queries or fragments.
+    static let script = #"""
+    (() => {
+      let count = 0;
+      const seen = new Set();
+      const url = raw => {
+        if (!raw) return "";
+        if (["inline", "eval", "wasm-eval"].includes(raw)) return raw;
+        try {
+          const u = new URL(raw, location.href);
+          if (!["http:", "https:", "ws:", "wss:"].includes(u.protocol)) return u.protocol;
+          return u.origin === location.origin ? u.pathname : u.hostname;
+        } catch { return ""; }
+      };
+      const kind = error => {
+        const name = error && error.name;
+        return typeof name === "string" && /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? name : "Error";
+      };
+      const post = (type, target, info) => {
+        const item = { type, target: String(target || "").slice(0, 240), info: String(info || "").slice(0, 230) };
+        const key = JSON.stringify(item);
+        if (count >= 90 || seen.has(key)) return;
+        seen.add(key);
+        count++;
+        try { window.webkit.messageHandlers.blurDiagnostic.postMessage(item); } catch {}
+      };
+      const details = (error, fallback, line, column) => {
+        let message = typeof (error && error.message) === "string" ? error.message : (fallback || "");
+        const html = /(?:doctype|unexpected token\s*['"]?<|not valid json.*<)/i.test(message);
+        const importBinding = kind(error) === "SyntaxError"
+          ? /^(?:SyntaxError:\s*)?Importing binding name (["'`])([$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]{0,79})\1 is not found\.?$/u.exec(message)
+          : null;
+        message = importBinding
+          ? "Importing binding name " + importBinding[2] + " is not found."
+          : String(message).slice(0, 800)
+            .replace(/(?:https?|wss?):\/\/[^\s"'<>]+/gi, "[URL]")
+            .replace(/(["'`])[\s\S]*?\1/g, "[…]")
+            .replace(/[\r\n\t]/g, " ").slice(0, 135);
+        let locationHint = line ? " · " + line + (column ? ":" + column : "") : "";
+        if (!locationHint && typeof (error && error.stack) === "string") {
+          const frame = /(?:@|\()?((?:https?|wss?):\/\/[^\s)]+?):(\d+):(\d+)/.exec(error.stack.slice(0, 3000));
+          if (frame) locationHint = " · " + url(frame[1]) + ":" + frame[2] + ":" + frame[3];
+        }
+        return kind(error) + (html ? " · похоже на HTML вместо JSON/JS" : "")
+          + (message ? " · " + message : "") + locationHint;
+      };
+      const context = () => {
+        try {
+          const recent = performance.getEntriesByType("resource")
+            .filter(e => ["fetch", "xmlhttprequest", "script"].includes(e.initiatorType))
+            .slice(-5);
+          for (const e of recent) post("context", url(e.name),
+            e.initiatorType + (e.responseStatus ? " · HTTP " + e.responseStatus : ""));
+        } catch {}
+      };
+      const originalParse = JSON.parse;
+      JSON.parse = function (text, reviver) {
+        try { return Reflect.apply(originalParse, this, arguments); }
+        catch (error) {
+          try {
+            if (kind(error) === "SyntaxError") {
+              post("json", "", details(error));
+              context();
+            }
+          } catch {}
+          throw error;
+        }
+      };
+      addEventListener("securitypolicyviolation", e => {
+        post("csp", url(e.blockedURI), e.effectiveDirective);
+      });
+      addEventListener("error", e => {
+        if (e.target && e.target !== window) {
+          post("resource", url(e.target.currentSrc || e.target.src || e.target.href), "");
+          return;
+        }
+        post("js", url(e.filename), details(e.error, e.message, e.lineno, e.colno));
+        if (kind(e.error) === "SyntaxError") context();
+      }, true);
+      addEventListener("unhandledrejection", e => {
+        post("promise", "", details(e.reason));
+        if (kind(e.reason) === "SyntaxError") context();
+      });
+      if (typeof PerformanceObserver === "function") try {
+        new PerformanceObserver(list => {
+          for (const e of list.getEntries()) if (e.responseStatus >= 400) {
+            post("http", url(e.name), e.responseStatus);
+          }
+        }).observe({ type: "resource", buffered: true });
+      } catch {}
+    })();
+    """#
 }
