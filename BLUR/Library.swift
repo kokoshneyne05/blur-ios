@@ -75,3 +75,26 @@ enum Library {
         return result
     }
 }
+
+
+struct OnlineEndpoint: Sendable {
+    let url: URL
+    let origin: String
+
+    init?(_ raw: String) {
+        guard raw.utf8.count <= 512,
+              var c = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              c.scheme?.lowercased() == "wss", let host = c.host?.lowercased(),
+              host.utf8.count <= 253,
+              host.range(of: #"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"#, options: .regularExpression) != nil,
+              c.user == nil, c.password == nil, c.fragment == nil, c.query == nil,
+              (1...65535).contains(c.port ?? 443) else { return nil }
+        c.scheme = "wss"
+        c.host = host
+        if c.port == 443 { c.port = nil }
+        if c.path.isEmpty { c.path = "/" }
+        guard let u = c.url else { return nil }
+        url = u
+        origin = "wss://" + host + (c.port.map { ":\($0)" } ?? "")
+    }
+}

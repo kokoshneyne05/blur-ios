@@ -142,6 +142,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
             ($0.folderKey == folder.portKey || $0.selection.bookmark == folder.bookmark) }
         let id = gameID ?? existing?.id ?? UUID()
         let port = preferred ?? existing?.selection.port ?? 0
+        let endpoint = games.first(where: { $0.id == id })?.onlineURL.flatMap { OnlineEndpoint($0) }
         let reserved = Set<UInt16>(games.compactMap { $0.id == id ? nil : $0.selection.port })
         retryAction = { [weak self] in self?.open(folder, file, gameID: id, preferred: port) }
         operation = Task { [weak self] in
@@ -150,9 +151,9 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
                 try Task.checkCancellation()
                 guard let self else { return }
                 clearGame()
-                let listener = try await background { try Session.start(folder, preferred: port, excluding: reserved) }
+                let listener = try await background { try Session.start(folder, preferred: port, excluding: reserved, onlineOrigin: endpoint?.origin) }
                 try Task.checkCancellation()
-                try await load(Session(folder, file, listener: listener), gameID: id)
+                try await load(Session(folder, file, listener: listener), gameID: id, endpoint: endpoint)
             } catch {
                 if !Task.isCancelled {
                     self?.fail(error as? LaunchError ?? .load, alternate: { [weak self] in
@@ -163,10 +164,31 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         }
     }
 
-    private func load(_ next: Session, gameID: UUID) async throws {
+    private func load(_ next: Session, gameID: UUID, endpoint: OnlineEndpoint?) async throws {
         let url = try Library.address(next.port, next.file)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        if let endpoint {
+            let encoded = try JSONEncoder().encode(endpoint.url.absoluteString)
+            let literal = String(decoding: encoded, as: UTF8.self)
+            let script = """
+            (() => {
+                if (location.origin !== "http://127.0.0.1:\(next.port)") return;
+                const target = \(literal);
+                const page = new URL(location.href);
+                page.searchParams.set("netsrv", target);
+                history.replaceState(history.state, "", page.href);
+                for (const [storage, key] of [[sessionStorage,"blur.net"],[localStorage,"blur.net.resume"]]) {
+                    try {
+                        const old = JSON.parse(storage.getItem(key) || "null");
+                        if (old && old.url !== target) storage.removeItem(key);
+                    } catch (_) {}
+                }
+            })();
+            """
+            config.userContentController.addUserScript(WKUserScript(
+                source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -440,15 +462,52 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
             ?? UITableViewCell(style: .default, reuseIdentifier: "game")
         var content = UIListContentConfiguration.subtitleCell()
         content.text = game.title
-        content.secondaryText = game.selection.file
+        content.secondaryText = game.onlineURL == nil ? game.selection.file : "Свой сервер включён"
         content.textProperties.color = .white
         content.secondaryTextProperties.color = .lightGray
         content.image = UIImage(systemName: "gamecontroller.fill")
         content.imageProperties.tintColor = .systemCyan
         cell.contentConfiguration = content
         cell.backgroundColor = .clear
-        cell.accessoryType = .disclosureIndicator
+        cell.accessoryType = .detailButton
         return cell
+    }
+
+    func tableView(_ tableView: UITableView, accessoryButtonTappedForRowWith indexPath: IndexPath) {
+        guard games.indices.contains(indexPath.row) else { return }
+        let game = games[indexPath.row]
+        let dialog = UIAlertController(title: "Сервер игры", message: "Введите адрес своего сервера, например wss://races.example.org/blur/net. Пустое поле оставляет игру офлайн.", preferredStyle: .alert)
+        dialog.addTextField { field in
+            field.placeholder = "wss://…"
+            field.text = game.onlineURL
+            field.keyboardType = .URL
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+        }
+        dialog.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+        dialog.addAction(UIAlertAction(title: "Сохранить", style: .default) { [weak self, weak dialog] _ in
+            let raw = (dialog?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            self?.saveEndpoint(raw, for: game.id)
+        })
+        present(dialog, animated: true)
+    }
+
+    private func saveEndpoint(_ raw: String, for id: UUID) {
+        guard let i = games.firstIndex(where: { $0.id == id }) else { return }
+        let endpoint = OnlineEndpoint(raw)
+        guard raw.isEmpty || endpoint != nil else {
+            let dialog = UIAlertController(title: "Неверный адрес", message: "Нужен адрес wss:// без логина, пароля и параметров.", preferredStyle: .alert)
+            dialog.addAction(UIAlertAction(title: "OK", style: .default))
+            DispatchQueue.main.async { [weak self] in self?.present(dialog, animated: true) }
+            return
+        }
+        var revised = games
+        revised[i].onlineURL = endpoint?.url.absoluteString
+        do {
+            try GameShelf.write(revised)
+            games = revised
+            refreshShelf()
+        } catch { fail(.access) }
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {

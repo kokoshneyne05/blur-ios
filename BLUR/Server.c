@@ -27,6 +27,7 @@ struct BlurServer {
     bool stopped, failed;
     uint16_t port;
     char cookie[64];
+    char online_origin[270];
     BlurFailure failure;
 };
 
@@ -263,10 +264,15 @@ static void serve(Client *client) {
     int64_t first, last, size = st.st_size;
     int status = range(if_range && strcmp(if_range,etag) ? NULL : bytes,size,&first,&last);
     char extra[200] = "";
+    char policy[640];
+    snprintf(policy,sizeof policy,
+        "Content-Security-Policy: default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; "
+        "connect-src 'self' blob: data:%s%s; form-action 'none'; frame-ancestors 'self'\r\n",
+        s->online_origin[0] ? " " : "", s->online_origin);
     if (match && !strcmp(match,etag)) {
-        char cached[512];
+        char cached[1024];
         int n = snprintf(cached,sizeof cached,"HTTP/1.1 304 Not Modified\r\nETag: %s\r\n"
-                         "Cache-Control: private, no-cache\r\nConnection: close\r\n\r\n",etag);
+                         "Cache-Control: private, no-cache\r\n%sConnection: close\r\n\r\n",etag,policy);
         if (n > 0 && (size_t)n < sizeof cached) send_all(fd,cached,(size_t)n);
     } else if (status == 416) {
         snprintf(extra,sizeof extra,"Content-Range: bytes */%" PRId64 "\r\n",size);
@@ -281,10 +287,9 @@ static void serve(Client *client) {
             "Accept-Ranges: bytes\r\nETag: %s\r\nCache-Control: private, no-cache\r\n"
             "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n"
             "Cross-Origin-Resource-Policy: same-origin\r\n"
-            "Content-Security-Policy: default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; "
-            "connect-src 'self' blob: data:; form-action 'none'; frame-ancestors 'self'\r\n"
+            "%s"
             "Connection: close\r\n\r\n",
-            status == 206 ? "206 Partial Content" : "200 OK",type,encoding,extra,remaining,etag);
+            status == 206 ? "206 Partial Content" : "200 OK",type,encoding,extra,remaining,etag,policy);
         if (n > 0 && (size_t)n < sizeof header && send_all(fd,header,(size_t)n) && !head && remaining) {
             char *block = malloc(BLOCK);
             while (block && remaining) {
@@ -365,11 +370,40 @@ static void *accept_loop(void *arg) {
     return NULL;
 }
 
+static bool secure_origin(const char *str) {
+    if (!str || strncmp(str,"wss://",6) || strlen(str) >= 270) return false;
+    const char *p = str+6;
+    size_t label = 0, host = 0;
+    for (; *p && *p!=':'; ++p, ++host) {
+        char c = *p;
+        if (c=='.') {
+            if (!label || p[-1]=='-') return false;
+            label = 0;
+        } else {
+            if (!((c>='a'&&c<='z') || (c>='0'&&c<='9') || (c=='-' && label))) return false;
+            if (++label > 63) return false;
+        }
+    }
+    if (!label || p[-1]=='-' || host > 253) return false;
+    if (!*p) return true;
+    unsigned port = 0, digits = 0;
+    while (*++p) {
+        if (*p<'0' || *p>'9' || ++digits>5) return false;
+        port = port*10+(*p-'0');
+    }
+    return port > 0 && port <= 65535;
+}
+
 BlurServer *blur_start(const char *root, uint16_t port, const char *token, BlurFailure failure) {
-    if (strlen(token) != TOKEN_SIZE) { errno = EINVAL; return NULL; }
+    return blur_start_online(root, port, token, NULL, failure);
+}
+
+BlurServer *blur_start_online(const char *root, uint16_t port, const char *token, const char *origin, BlurFailure failure) {
+    if ((origin && !secure_origin(origin)) || strlen(token) != TOKEN_SIZE) { errno = EINVAL; return NULL; }
     BlurServer *s = calloc(1,sizeof *s);
     if (!s) return NULL;
     s->failure = failure;
+    if (origin) memcpy(s->online_origin,origin,strlen(origin)+1);
     snprintf(s->cookie,sizeof s->cookie,"blur_session=%s",token);
     for (int i = 0; i < CLIENTS; ++i) s->sockets[i] = -1;
     s->listener = -1;

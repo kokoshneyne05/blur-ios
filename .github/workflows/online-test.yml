@@ -1,0 +1,54 @@
+name: BLUR iPhone Online Smoke Build
+on:
+  push:
+    branches: [feature/blur-online-test]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    outputs:
+      artifact: BLUR-${{ github.run_number }}-${{ github.run_attempt }}
+      xcode: ${{ steps.tools.outputs.xcode }}
+      sdk: ${{ steps.tools.outputs.sdk }}
+      sha: ${{ steps.package.outputs.sha }}
+      size: ${{ steps.package.outputs.size }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify Xcode, SDK and compiler
+        id: tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcode=$(xcodebuild -version | awk '/^Xcode / {print $2}')
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          [[ "$xcode" == 27.* && "$sdk" == 27.* ]]
+          xcrun swiftc --version
+          xcrun swiftc --version | awk '/Swift version/ { split($4,v,"."); ok = v[1]+0>6 || (v[1]==6 && v[2]+0>=4) } END { exit !ok }'
+          echo "xcode=$xcode" >> "$GITHUB_OUTPUT"
+          echo "sdk=$sdk" >> "$GITHUB_OUTPUT"
+          echo "iOS SDK $sdk"
+      - name: Test server and folder selection
+        run: |
+          python3 Tests/test.py
+          bash Tests/search.sh
+      - name: Resolve packages and build unsigned Release
+        run: bash Scripts/build.sh
+      - name: Verify and package IPA
+        id: package
+        run: bash Scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BLUR-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            dist/BLUR.ipa
+            dist/BLUR.ipa.sha256
+          if-no-files-found: error
+          compression-level: 0
+

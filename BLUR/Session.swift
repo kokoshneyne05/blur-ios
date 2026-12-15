@@ -26,6 +26,7 @@ struct SavedGame: Codable, Sendable {
     var title: String
     var selection: Selection
     var folderKey: String?
+    var onlineURL: String? = nil
 }
 
 enum GameShelf {
@@ -93,17 +94,17 @@ final class Session {
         self.listener = listener
     }
 
-    static func start(_ folder: Folder, preferred: UInt16) throws -> Listener {
-        try Listener(root: folder.root, preferred: preferred, owner: folder, failure: reportFailure)
+    static func start(_ folder: Folder, preferred: UInt16, onlineOrigin: String? = nil) throws -> Listener {
+        try Listener(root: folder.root, preferred: preferred, owner: folder, onlineOrigin: onlineOrigin, failure: reportFailure)
     }
 
-    static func start(_ folder: Folder, preferred: UInt16, excluding reserved: Set<UInt16>) throws -> Listener {
+    static func start(_ folder: Folder, preferred: UInt16, excluding reserved: Set<UInt16>, onlineOrigin: String? = nil) throws -> Listener {
         if preferred != 0 {
             guard !reserved.contains(preferred) else { throw LaunchError.busy }
-            return try start(folder, preferred: preferred)
+            return try start(folder, preferred: preferred, onlineOrigin: onlineOrigin)
         }
         for _ in 0..<24 {
-            let listener = try start(folder, preferred: 0)
+            let listener = try start(folder, preferred: 0, onlineOrigin: onlineOrigin)
             if !reserved.contains(listener.port) { return listener }
         }
         throw LaunchError.busy

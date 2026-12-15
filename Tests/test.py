@@ -22,6 +22,8 @@ subprocess.run([os.environ.get("CC", "cc"), "-Wall", "-Wextra", "-Werror", "-O2"
 s = c.CDLL(str(lib), use_errno=True)
 s.blur_start.restype = c.c_void_p
 s.blur_start.argtypes = [c.c_char_p, c.c_ushort, c.c_char_p, c.c_void_p]
+s.blur_start_online.restype = c.c_void_p
+s.blur_start_online.argtypes = [c.c_char_p, c.c_ushort, c.c_char_p, c.c_char_p, c.c_void_p]
 s.blur_port.restype = c.c_ushort
 s.blur_stop.argtypes = s.blur_port.argtypes = s.blur_ready.argtypes = [c.c_void_p]
 s.blur_ready.restype = s.blur_valid_html.restype = c.c_bool
@@ -61,7 +63,29 @@ try:
     get("",405,method="POST")
     page, h = get("index.html?query")
     assert page == get("")[0] and h["Content-Type"] == "text/html"
-    get("",304,**{"If-None-Match":h["ETag"]})
+    offline = "connect-src 'self' blob: data:;"
+    assert offline in h["Content-Security-Policy"]
+    _, cached = get("",304,**{"If-None-Match":h["ETag"]})
+    assert offline in cached["Content-Security-Policy"]
+    endpoint = b"wss://races.example.org:8443"
+    for bad in [b"ws://races.example.org", b"wss://*.example.org", b"wss://foo/any",
+                b"wss://foo:65536", b"wss://-foo", b"wss://foo; default-src *",
+                b"wss://foo\r\nPwn: true", b"wss://foo bar", b"wss://foo@bar"]:
+        assert not s.blur_start_online(bytes(root), 0, key.encode(), bad, None), bad
+    another = s.blur_start_online(bytes(root), 0, key.encode(), endpoint, None)
+    assert another
+    oldport = port
+    try:
+        port = s.blur_port(another)
+        _, online = get("index.html")
+        _, online_cached = get("index.html",304,**{"If-None-Match":online["ETag"]})
+        for headers in [online, online_cached]:
+            assert "connect-src 'self' blob: data: wss://races.example.org:8443;" in headers["Content-Security-Policy"]
+        assert "'*" not in online["Content-Security-Policy"]
+    finally:
+        s.blur_stop(another)
+        port = oldport
+    print("Offline CSP preserved; online permits one exact encrypted origin", flush=True)
     for ext, mime in {"mjs":"text/javascript","wasm":"application/wasm","css":"text/css",
                       "mp4":"video/mp4","woff2":"font/woff2","pak":"application/octet-stream"}.items():
         (root/("test."+ext)).write_bytes(b"test")
