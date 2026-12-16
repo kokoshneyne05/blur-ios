@@ -1,0 +1,43 @@
+name: Package fixed BLUR server
+on:
+  push:
+    branches: [release/online-10-1]
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure the unsigned app from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v1.0.0-build.10.1-online
+        run: |
+          set -euo pipefail
+          gh release download v1.0.0-build.10.1 --pattern BLUR.ipa
+          echo "1ae4c1a0a02c38beded3edf5bedc98468a4741d0186a64a15c5024d326630ea8  BLUR.ipa" | sha256sum -c -
+          mkdir configured
+          python3 - <<'PY'
+          import json, os, plistlib, subprocess, zipfile, re
+          tag = os.environ["TAG"]
+          draft = json.loads(subprocess.check_output(["gh","release","view",tag,"--json","isDraft,body"]))
+          assert draft["isDraft"]
+          body, address = draft["body"].strip().rsplit("\n", 1)
+          assert re.fullmatch(r"wss://blur-private-online\.kiskavgorod\.workers\.dev/match/[a-zA-Z0-9_-]{32,100}",address)
+          print("::add-mask::"+address, flush=True)
+          key="Payload/BLUR.app/Info.plist"
+          with zipfile.ZipFile("BLUR.ipa") as src,zipfile.ZipFile("configured/BLUR.ipa","w") as out:
+              for item in src.infolist():
+                  data=src.read(item)
+                  if item.filename==key:
+                      p=plistlib.loads(data)
+                      p["BLURRaceServer"]=address
+                      data=plistlib.dumps(p,fmt=plistlib.FMT_BINARY)
+                  out.writestr(item,data)
+          with zipfile.ZipFile("configured/BLUR.ipa") as z:
+              assert not z.testzip() and plistlib.loads(z.read(key))["BLURRaceServer"]==address
+          PY
+          cd configured
+          sha256sum BLUR.ipa > BLUR.ipa.sha256
+          gh release upload "$TAG" BLUR.ipa BLUR.ipa.sha256 --clobber
