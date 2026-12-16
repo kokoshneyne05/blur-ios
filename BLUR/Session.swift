@@ -54,7 +54,14 @@ final class Folder: Sendable {
         "port." + Data(SHA256.hash(data: Data(root.path.utf8))).base64EncodedString()
     }
 
+    private static let localGame = Data("BLUR-download-v1".utf8)
+
     init(_ url: URL, reuse: Data? = nil) throws {
+        if url == GameDownload.installed {
+            root = url
+            bookmark = Self.localGame
+            return
+        }
         guard url.startAccessingSecurityScopedResource() else { throw LaunchError.access }
         do {
             root = url
@@ -66,6 +73,7 @@ final class Folder: Sendable {
     }
 
     static func restore(_ selection: Selection) throws -> Folder {
+        if selection.bookmark == localGame { return try Folder(GameDownload.installed) }
         var stale = false
         let url = try URL(resolvingBookmarkData: selection.bookmark, options: [],
                           relativeTo: nil, bookmarkDataIsStale: &stale)
@@ -73,7 +81,7 @@ final class Folder: Sendable {
         return try Folder(url, reuse: stale ? nil : selection.bookmark)
     }
 
-    deinit { root.stopAccessingSecurityScopedResource() }
+    deinit { if bookmark != Self.localGame { root.stopAccessingSecurityScopedResource() } }
 }
 
 extension Notification.Name {

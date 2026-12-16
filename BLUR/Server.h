@@ -1,5 +1,8 @@
 #ifndef BLUR_SERVER_H
 #define BLUR_SERVER_H
+#ifdef __APPLE__
+#include <zlib.h>
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 

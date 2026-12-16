@@ -384,7 +384,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     }
 
     private func updateIdle() {
-        UIApplication.shared.isIdleTimerDisabled = active && (playing || loading)
+        UIApplication.shared.isIdleTimerDisabled = active && (playing || loading || downloading)
     }
 
     func deactivate() { active = false; updateIdle() }
@@ -452,6 +452,39 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         present(box, animated: true)
     }
 
+    private let downloadButton = UIButton(configuration: .tinted())
+    private var downloading = false
+
+    @objc private func downloadGame() {
+        if GameDownload.available { scan(GameDownload.installed); return }
+        guard !downloading, presentedViewController == nil else { return }
+        let box = UIAlertController(title: "Скачать BLUR", message: "Подключение к GitHub…", preferredStyle: .alert)
+        box.addAction(UIAlertAction(title: "Приостановить", style: .cancel) { [weak self] _ in
+            self?.operation?.cancel()
+        })
+        operation?.cancel()
+        downloading = true
+        updateIdle()
+        present(box, animated: false)
+        operation = Task { [weak self, weak box] in
+            guard let self, let box else { return }
+            defer { downloading = false; updateIdle() }
+            do {
+                let folder = try await GameDownload.install { [weak box] done, total in
+                    box?.message = done == total ? "Проверка игры…" : "Часть \(done + 1) из \(total) · \(done * 100 / total)%"
+                }
+                try Task.checkCancellation()
+                downloadButton.configuration?.title = "Открыть BLUR"
+                box.dismiss(animated: false) { [weak self] in self?.scan(folder) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                box.dismiss(animated: false) { [weak self] in
+                    self?.alert(error.localizedDescription, retry: { [weak self] in self?.downloadGame() })
+                }
+            }
+        }
+    }
+
     private func installShelf() {
         shelf.backgroundColor = UIColor(red: 0.045, green: 0.055, blue: 0.075, alpha: 1)
         shelf.translatesAutoresizingMaskIntoConstraints = false
@@ -467,7 +500,10 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         addStyle.image = UIImage(systemName: "plus")
         addStyle.imagePadding = 7
         let add = UIButton(configuration: addStyle, primaryAction: UIAction { [weak self] _ in self?.choose() })
-        let header = UIStackView(arrangedSubviews: [title, UIView(), add])
+        downloadButton.configuration?.title = GameDownload.available ? "Открыть BLUR" : "Скачать BLUR"
+        downloadButton.addTarget(self, action: #selector(downloadGame), for: .touchUpInside)
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let header = UIStackView(arrangedSubviews: [title, UIView(), downloadButton, add])
         header.alignment = .center
         header.spacing = 12
 
@@ -477,7 +513,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         table.delegate = self
         table.rowHeight = UITableView.automaticDimension
         table.estimatedRowHeight = 62
-        empty.text = "Выбери папку с распакованной HTML-игрой"
+        empty.text = "Скачай BLUR или добавь папку с HTML-игрой"
         empty.textAlignment = .center
         empty.textColor = .lightGray
         empty.font = .preferredFont(forTextStyle: .body)
