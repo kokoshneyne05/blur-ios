@@ -26,7 +26,6 @@ struct SavedGame: Codable, Sendable {
     var title: String
     var selection: Selection
     var folderKey: String?
-    var onlineURL: String? = nil
 }
 
 enum GameShelf {
