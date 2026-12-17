@@ -51,6 +51,27 @@ struct DownloadTest {
         precondition(meter.sample(500000, at: 0.5) == 1_000_000)
         precondition(meter.sample(500000, at: 4) == 0)
         print("Selective repair and download rate checks passed")
+        let suite = "BLUR-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let selected = Selection(bookmark: Data([1]), file: "index.html", port: 12345)
+        let a = SavedGame(id: UUID(), title: "Game", selection: selected, folderKey: nil)
+        let b = SavedGame(id: UUID(), title: "Game", selection: selected, folderKey: nil)
+        try GameShelf.write([a,b], to: defaults)
+        let left = try GameShelf.without(a.id, in: [a,b], defaults: defaults)
+        precondition(left.map(\.id) == [b.id] && GameShelf.read(from: defaults).first?.id == b.id)
+        precondition(FileManager.default.fileExists(atPath: target.path))
+        _ = try GameShelf.without(b.id, in: left, defaults: defaults)
+        precondition(GameShelf.read(from: defaults).isEmpty)
+        let copy = base.appendingPathComponent("to-delete")
+        try FileManager.default.copyItem(at: staging, to: copy)
+        precondition(GameShelf.overlaps(copy, copy))
+        precondition(GameShelf.overlaps(copy.appendingPathComponent("assets"), copy))
+        precondition(!GameShelf.overlaps(copy, staging))
+        try GameShelf.removeDirectory(copy)
+        precondition(!FileManager.default.fileExists(atPath: copy.path))
+        precondition(FileManager.default.fileExists(atPath: target.path))
+        print("Shelf persistence, list-only and coordinated folder removal passed")
         let unsafe = GameDownload.Record(path: "../escape", offset: 0, length: 1)
         let bad = GameDownload.Part(sha256: "", size: 1, records: [unsafe])
         do {

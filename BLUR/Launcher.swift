@@ -58,6 +58,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     }
 
     func choose() {
+        guard !removingGame else { return }
         guard started, viewIfLoaded?.window != nil else { pickOnLaunch = true; return }
         if presentedViewController is UIDocumentPickerViewController { return }
         operation?.cancel()
@@ -594,7 +595,79 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         refreshShelf()
     }
 
+    private var removingGame = false
+
+    private func askRemoval(_ game: SavedGame) {
+        guard !removingGame, !downloading, web == nil, presentedViewController == nil else { return }
+        operation?.cancel()
+        retryAction = nil
+        pendingFailure = nil
+        let prompt = UIAlertController(title: "Удалить «\(game.title)»?",
+            message: "Если убрать игру только из списка, её файлы останутся на месте.",
+            preferredStyle: .alert)
+        prompt.addAction(UIAlertAction(title: "Только из списка", style: .default) { [weak self] _ in
+            self?.removeGame(game, files: nil)
+        })
+        prompt.addAction(UIAlertAction(title: "Удалить с файлами", style: .destructive) { [weak self] _ in
+            self?.confirmFiles(game)
+        })
+        prompt.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+        present(prompt, animated: true)
+    }
+
+    private func confirmFiles(_ game: SavedGame) {
+        let snapshot = games
+        operation = Task { [weak self] in
+            do {
+                let folder = try await background { try GameShelf.deletionTarget(game, among: snapshot) }
+                guard let self, !Task.isCancelled, presentedViewController == nil else { return }
+                let local = folder.root == GameDownload.installed
+                let message = local
+                    ? "Файлы BLUR будут удалены с устройства. Для повторной установки понадобится скачать игру заново."
+                    : "Будет удалена вся папка со всеми файлами и подпапками, включая посторонние файлы. Если она в облаке, изменения затронут и другие устройства.\n\n\(folder.root.path)"
+                let box = UIAlertController(title: "Удалить файлы «\(game.title)»?", message: message, preferredStyle: .alert)
+                box.addAction(UIAlertAction(title: local ? "Удалить игру" : "Удалить всю папку", style: .destructive) { [weak self] _ in
+                    self?.removeGame(game, files: folder)
+                })
+                box.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+                present(box, animated: true)
+            } catch {
+                if !Task.isCancelled { self?.removalFailed(error) }
+            }
+        }
+    }
+
+    private func removeGame(_ game: SavedGame, files: Folder?) {
+        guard !removingGame, games.contains(where: { $0.id == game.id }) else { return }
+        removingGame = true
+        shelf.isUserInteractionEnabled = false
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.center = view.center
+        view.addSubview(spinner)
+        spinner.startAnimating()
+        Task {
+            defer {
+                spinner.removeFromSuperview()
+                removingGame = false
+                shelf.isUserInteractionEnabled = true
+                refreshShelf()
+            }
+            do {
+                if let files { try await background { try GameShelf.erase(files) } }
+                games = try GameShelf.without(game.id, in: games)
+            } catch { removalFailed(error) }
+        }
+    }
+
+    private func removalFailed(_ error: Error) {
+        let box = UIAlertController(title: "Игра осталась в списке", message: error.localizedDescription, preferredStyle: .alert)
+        box.addAction(UIAlertAction(title: "Закрыть", style: .default))
+        present(box, animated: true)
+    }
+
     private func refreshShelf() {
+        downloadButton.configuration?.title = GameDownload.available ? "Открыть BLUR" : "Скачать BLUR"
+        verifyButton.isHidden = !GameDownload.available
         empty.isHidden = !games.isEmpty
         table.reloadData()
     }
@@ -650,13 +723,22 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         content.imageProperties.tintColor = .systemCyan
         cell.contentConfiguration = content
         cell.backgroundColor = .clear
-        cell.accessoryType = .none
+        var trash = UIButton.Configuration.plain()
+        trash.image = UIImage(systemName: "trash")
+        trash.baseForegroundColor = .systemRed
+        let remove = UIButton(configuration: trash, primaryAction: UIAction { [weak self] _ in
+            self?.askRemoval(game)
+        })
+        remove.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        remove.accessibilityLabel = "Удалить \(game.title)"
+        cell.accessoryView = remove
         return cell
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         guard games.indices.contains(indexPath.row) else { return }
+        operation?.cancel()
         restore(games[indexPath.row].id)
     }
 }

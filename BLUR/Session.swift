@@ -125,3 +125,75 @@ final class Session {
         }
     }
 }
+
+extension GameShelf {
+    enum RemovalError: LocalizedError {
+        case shared, unavailable
+        var errorDescription: String? {
+            switch self {
+            case .shared: "Эта папка используется и другой игрой. Можно удалить только запись из списка."
+            case .unavailable: "Не удалось получить доступ к папке. Проверьте разрешения в «Файлах» или удалите только запись из списка."
+            }
+        }
+    }
+
+    static func overlaps(_ first: URL, _ second: URL) -> Bool {
+        let a = first.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map { $0.lowercased() }
+        let b = second.standardizedFileURL.resolvingSymlinksInPath().pathComponents.map { $0.lowercased() }
+        return a.starts(with: b) || b.starts(with: a)
+    }
+
+    static func deletionTarget(_ game: SavedGame, among games: [SavedGame]) throws -> Folder {
+        let folder: Folder
+        do { folder = try Folder.restore(game.selection) }
+        catch { throw RemovalError.unavailable }
+        let url = folder.root
+        let info = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isVolumeKey])
+        guard url.isFileURL, info.isDirectory == true, info.isSymbolicLink != true,
+              info.isVolume != true, url.pathComponents.count > 1 else { throw RemovalError.unavailable }
+        for other in games where other.id != game.id {
+            if game.selection.bookmark == other.selection.bookmark || other.folderKey == folder.portKey {
+                throw RemovalError.shared
+            }
+            if let sibling = try? Folder.restore(other.selection), overlaps(url, sibling.root) {
+                throw RemovalError.shared
+            }
+        }
+        return folder
+    }
+
+    // Only the confirmed directory is removed. Keep the bookmark's access scope alive throughout.
+    static func erase(_ folder: Folder) throws {
+        defer { withExtendedLifetime(folder) {} }
+        if folder.root == GameDownload.installed {
+            try FileManager.default.removeItem(at: folder.root)
+            for name in ["partial", "progress", "repair", "repair-progress"] {
+                try? FileManager.default.removeItem(at: GameDownload.home.appendingPathComponent(name))
+            }
+            return
+        }
+        try removeDirectory(folder.root)
+    }
+
+    static func removeDirectory(_ root: URL) throws {
+        let coordinator = NSFileCoordinator()
+        var coordinationError: NSError?
+        var failure: Error?
+        var removed = false
+        coordinator.coordinate(writingItemAt: root, options: .forDeleting, error: &coordinationError) { url in
+            do {
+                try FileManager.default.removeItem(at: url)
+                removed = true
+            } catch { failure = error }
+        }
+        if let failure { throw failure }
+        if let coordinationError { throw coordinationError }
+        guard removed else { throw RemovalError.unavailable }
+    }
+
+    static func without(_ id: UUID, in games: [SavedGame], defaults: UserDefaults = .standard) throws -> [SavedGame] {
+        let remaining = games.filter { $0.id != id }
+        try write(remaining, to: defaults)
+        return remaining
+    }
+}
