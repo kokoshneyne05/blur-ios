@@ -13,6 +13,7 @@ root = Path(sys.argv[1])
 (root / "input" / "test.bin").write_bytes(bytes(range(256))*256)
 pack(root / "input", root / "release", 4096)
 PY
+python3 Scripts/catalog.py "$temp/release" game-v1 "$temp/catalog.json"
 cc -pthread -c BLUR/Server.c -o "$temp/server.o"
 swiftc -swift-version 6 -import-objc-header BLUR/Server.h BLUR/Library.swift BLUR/GameDownload.swift Tests/InstallerTest.swift "$temp/server.o" -lz -o "$temp/check"
 "$temp/check" "$temp"
