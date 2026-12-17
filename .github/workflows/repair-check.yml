@@ -1,0 +1,14 @@
+name: Installer repair test
+on:
+  push:
+    branches: [checks/verify-repair]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash Tests/download.sh
