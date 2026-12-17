@@ -79,7 +79,9 @@ enum Library {
 
 struct OnlineEndpoint: Sendable {
     static var bundled: OnlineEndpoint? {
-        guard let address = Bundle.main.object(forInfoDictionaryKey: "BLURRaceServer") as? String,
+        let backup = Bundle.main.url(forResource: "BLURRaceServer", withExtension: "txt")
+            .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        guard let address = backup ?? (Bundle.main.object(forInfoDictionaryKey: "BLURRaceServer") as? String),
               let endpoint = OnlineEndpoint(address),
               endpoint.origin == "wss://blur-private-online.kiskavgorod.workers.dev",
               endpoint.url.path.range(of: #"^/match/[A-Za-z0-9_-]{32,100}$"#, options: .regularExpression) != nil

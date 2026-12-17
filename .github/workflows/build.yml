@@ -43,6 +43,8 @@ jobs:
         run: bash Scripts/build.sh
       - name: Verify and package IPA
         id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash Scripts/package.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -80,7 +82,7 @@ jobs:
           test "$(stat -c %s BLUR.ipa)" = "$SIZE"
           tag="v1.0.0-build.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           cat > notes.md <<END
-          BLUR 1.0.0 · сборка $GITHUB_RUN_NUMBER · попытка $GITHUB_RUN_ATTEMPT
+          BLUR Online · проверка файлов, обновление, имя файла и скорость скачивания · сборка $GITHUB_RUN_NUMBER · попытка $GITHUB_RUN_ATTEMPT
 
           iPhone ARM64 · iOS 27.0 и выше · Xcode $XCODE · iOS SDK $SDK
 
@@ -90,4 +92,4 @@ jobs:
 
           IPA не подписан. Перед установкой подпишите приложение. Игровые файлы в него не входят.
           END
-          gh release create "$tag" BLUR.ipa BLUR.ipa.sha256 --target "$GITHUB_SHA" --title "BLUR $tag" --notes-file notes.md
+          gh release create "$tag" BLUR.ipa BLUR.ipa.sha256 --target "$GITHUB_SHA" --title "BLUR Online $tag" --notes-file notes.md

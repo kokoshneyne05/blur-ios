@@ -188,6 +188,16 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
                 class GameSocket extends NativeSocket {
                     constructor(_url, protocols) {
                         super(target, protocols);
+                        const report = info => {
+                            try { window.webkit.messageHandlers.blurDiagnostic.postMessage({
+                                type: "network", target: new URL(target).hostname, info
+                            }); } catch {}
+                        };
+                        this.addEventListener("open", () => report("Соединение установлено"));
+                        this.addEventListener("error", () => report("Не удалось подключиться по WebSocket"));
+                        this.addEventListener("close", event => {
+                            if (!event.wasClean) report("Соединение прервано · " + event.code);
+                        });
                     }
                 }
                 Object.defineProperty(window, "WebSocket", {value: GameSocket, writable: false, configurable: false});
@@ -234,6 +244,11 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         diagnostics.removeAll(keepingCapacity: true)
         diagnosticStart = Date()
         installDiagnosticButton()
+        if let endpoint {
+            record("Сервер гонок · " + endpoint.origin)
+        } else if next.folder.root == GameDownload.installed {
+            record("Сервер гонок не настроен в этой сборке")
+        }
         firstMissingScript = false
         loading = true
         updateIdle()
@@ -318,7 +333,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     }
 
     fileprivate func receiveDiagnostic(_ item: [String: String]) {
-        let categories = ["csp": "Заблокировано политикой", "resource": "Ресурс не загрузился",
+        let categories = ["network": "Сервер гонок", "csp": "Заблокировано политикой", "resource": "Ресурс не загрузился",
                           "promise": "Асинхронная ошибка", "js": "Ошибка игры", "http": "HTTP из WebKit",
                           "json": "Не удалось разобрать JSON", "context": "Перед ошибкой"]
         guard let type = item["type"], let label = categories[type], session != nil else { return }
@@ -465,9 +480,18 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     private let downloadButton = UIButton(configuration: .tinted())
     private var downloading = false
 
+    private let verifyButton = UIButton(configuration: .tinted())
+
+    @objc private func verifyFiles() { runTransfer() }
+
     @objc private func downloadGame() {
         if GameDownload.available { scan(GameDownload.installed); return }
+        runTransfer()
+    }
+
+    private func runTransfer() {
         guard !downloading, presentedViewController == nil else { return }
+        let repair = GameDownload.available
         let box = UIAlertController(title: "Скачать BLUR", message: "Подключение к GitHub…", preferredStyle: .alert)
         box.addAction(UIAlertAction(title: "Приостановить", style: .cancel) { [weak self] _ in
             self?.operation?.cancel()
@@ -480,16 +504,28 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
             guard let self, let box else { return }
             defer { downloading = false; updateIdle() }
             do {
-                let folder = try await GameDownload.install { [weak box] done, total in
-                    box?.message = done == total ? "Проверка игры…" : "Часть \(done + 1) из \(total) · \(done * 100 / total)%"
+                let count = try await GameDownload.install { [weak box] status in
+                    let percent = Int(status.fraction * 100)
+                    box?.title = status.title
+                    box?.message = [status.file, status.speed, status.details + (percent > 0 ? " · \(percent)%" : "")]
+                        .filter { !$0.isEmpty }.joined(separator: "\n")
                 }
                 try Task.checkCancellation()
                 downloadButton.configuration?.title = "Открыть BLUR"
-                box.dismiss(animated: false) { [weak self] in self?.scan(folder) }
+                verifyButton.isHidden = false
+                box.dismiss(animated: false) { [weak self] in
+                    guard let self else { return }
+                    if !repair { scan(GameDownload.installed); return }
+                    let summary = count == 0 ? "Все файлы в порядке." : "Обновлено файлов — \(count)."
+                    let result = UIAlertController(title: "Проверка завершена", message: summary, preferredStyle: .alert)
+                    result.addAction(UIAlertAction(title: "Открыть BLUR", style: .default) { [weak self] _ in self?.downloadGame() })
+                    result.addAction(UIAlertAction(title: "Закрыть", style: .cancel))
+                    present(result, animated: true)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 box.dismiss(animated: false) { [weak self] in
-                    self?.alert(error.localizedDescription, retry: { [weak self] in self?.downloadGame() })
+                    self?.alert(error.localizedDescription, retry: { [weak self] in self?.runTransfer() })
                 }
             }
         }
@@ -513,7 +549,13 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         downloadButton.configuration?.title = GameDownload.available ? "Открыть BLUR" : "Скачать BLUR"
         downloadButton.addTarget(self, action: #selector(downloadGame), for: .touchUpInside)
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let header = UIStackView(arrangedSubviews: [title, UIView(), downloadButton, add])
+        verifyButton.configuration?.title = "Проверить"
+        verifyButton.accessibilityLabel = "Проверить и обновить файлы BLUR"
+        verifyButton.isHidden = !GameDownload.available
+        verifyButton.addTarget(self, action: #selector(verifyFiles), for: .touchUpInside)
+        title.text = "BLUR"
+        title.minimumScaleFactor = 0.6
+        let header = UIStackView(arrangedSubviews: [title, UIView(), verifyButton, downloadButton, add])
         header.alignment = .center
         header.spacing = 12
 
