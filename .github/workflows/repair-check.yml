@@ -6,9 +6,10 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: xcode-27
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: ls /Applications | grep Xcode && xcodebuild -version
       - run: bash Tests/download.sh
