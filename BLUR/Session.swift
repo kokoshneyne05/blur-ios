@@ -102,7 +102,9 @@ final class Session {
     }
 
     static func start(_ folder: Folder, preferred: UInt16, onlineOrigin: String? = nil) throws -> Listener {
-        try Listener(root: folder.root, preferred: preferred, owner: folder, onlineOrigin: onlineOrigin, failure: reportFailure)
+        let overlay = folder.root == GameDownload.installed ? GameDownload.activeOverlay() : nil
+        return try Listener(root: folder.root, preferred: preferred, owner: folder, onlineOrigin: onlineOrigin,
+                            overlay: overlay, failure: reportFailure)
     }
 
     static func start(_ folder: Folder, preferred: UInt16, excluding reserved: Set<UInt16>, onlineOrigin: String? = nil) throws -> Listener {
@@ -167,7 +169,7 @@ extension GameShelf {
         defer { withExtendedLifetime(folder) {} }
         if folder.root == GameDownload.installed {
             try FileManager.default.removeItem(at: folder.root)
-            for name in ["partial", "progress", "repair", "repair-progress"] {
+            for name in ["partial", "progress", "repair", "repair-progress", "repair-target", "verified-catalog", GameDownload.overlayDirectory] {
                 try? FileManager.default.removeItem(at: GameDownload.home.appendingPathComponent(name))
             }
             return

@@ -20,7 +20,7 @@
 #define TOKEN_SIZE 32
 
 struct BlurServer {
-    int listener, root, wake[2], sockets[CLIENTS];
+    int listener, root, overlay, wake[2], sockets[CLIENTS];
     pthread_t thread;
     pthread_mutex_t lock;
     pthread_cond_t empty;
@@ -245,7 +245,8 @@ static void serve(Client *client) {
     size_t length = strlen(url);
     snprintf(path,sizeof path,"%s%s",url,(!length || url[length-1] == '/') ? "index.html" : "");
     struct stat st;
-    int file = child(s->root,path,&st);
+    int file = s->overlay < 0 ? -1 : child(s->overlay,path,&st);
+    if (file < 0) file = child(s->root,path,&st);
     if (file < 0) {
         error_reply(fd,"404 Not Found","");
         if (s->failure && dest && (!strcmp(dest,"script") || !strcmp(dest,"worker")))
@@ -399,6 +400,10 @@ BlurServer *blur_start(const char *root, uint16_t port, const char *token, BlurF
 }
 
 BlurServer *blur_start_online(const char *root, uint16_t port, const char *token, const char *origin, BlurFailure failure) {
+    return blur_start_overlay(root, NULL, port, token, origin, failure);
+}
+
+BlurServer *blur_start_overlay(const char *root, const char *overlay, uint16_t port, const char *token, const char *origin, BlurFailure failure) {
     if ((origin && !secure_origin(origin)) || strlen(token) != TOKEN_SIZE) { errno = EINVAL; return NULL; }
     BlurServer *s = calloc(1,sizeof *s);
     if (!s) return NULL;
@@ -407,9 +412,14 @@ BlurServer *blur_start_online(const char *root, uint16_t port, const char *token
     snprintf(s->cookie,sizeof s->cookie,"blur_session=%s",token);
     for (int i = 0; i < CLIENTS; ++i) s->sockets[i] = -1;
     s->listener = -1;
+    s->overlay = -1;
     s->wake[0] = s->wake[1] = -1;
     s->root = open(root,O_RDONLY | O_CLOEXEC | O_DIRECTORY);
     if (s->root < 0 || pipe(s->wake)) goto fail;
+    if (overlay) {
+        s->overlay = open(overlay,O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        if (s->overlay < 0) goto fail;
+    }
     s->listener = socket(AF_INET,SOCK_STREAM,0);
     if (s->listener < 0 || fcntl(s->listener,F_SETFL,O_NONBLOCK) < 0) goto fail;
     int one = 1;
@@ -435,6 +445,7 @@ BlurServer *blur_start_online(const char *root, uint16_t port, const char *token
 fail: {
         int saved = errno;
         if (s->root >= 0) close(s->root);
+        if (s->overlay >= 0) close(s->overlay);
         if (s->listener >= 0) close(s->listener);
         if (s->wake[0] >= 0) close(s->wake[0]);
         if (s->wake[1] >= 0) close(s->wake[1]);
@@ -478,5 +489,6 @@ void blur_stop(BlurServer *s) {
     close(s->wake[0]);
     close(s->listener);
     close(s->root);
+    if (s->overlay >= 0) close(s->overlay);
     free(s);
 }

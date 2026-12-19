@@ -3,6 +3,15 @@ import CryptoKit
 
 enum GameDownload {
     private static let limit = 32 * 1024 * 1024
+    private static let metadataLimit = 2 * 1024 * 1024
+    private static let overlayMetadataLimit = 128 * 1024
+    // Exact pinned catalog and data source used by the Elena web launcher.
+    static let base = URL(string: "https://raw.githubusercontent.com/kokoshneyne05/blur-game-files/542f77981c181717ce45b528e3ffd163f2e8ea1d/")!
+    static let catalogHash = "37811216ae2b21ae8993840613c3e47962be76d0ef987171fdde9a66d530cc37"
+    static let release = "game-v2"
+    static let updates = URL(string: "https://blur.abdm.dpdns.org/")!
+    static let overlayIndex = updates.appendingPathComponent("game-updates.json")
+    static let overlayDirectory = "web-overrides"
     static var home: URL { URL.applicationSupportDirectory.appendingPathComponent("game-v1", isDirectory: true) }
     static var installed: URL { home.appendingPathComponent("BLUR", isDirectory: true) }
     static var available: Bool { FileManager.default.fileExists(atPath: installed.path) }
@@ -21,13 +30,14 @@ enum GameDownload {
         let offset, length: Int
     }
     enum Failure: LocalizedError {
-        case invalid, missing, http(Int), transfer(String, String)
+        case invalid, missing, incompatible, http(Int), transfer(String, String)
         var errorDescription: String? {
             switch self {
             case .transfer(let name, let message): "Не удалось скачать \(name).\n\(message)"
             case .invalid: "Файлы игры повреждены или имеют неверный формат."
-            case .missing: "Файлы игры пока недоступны на GitHub."
-            case .http(let code): "Ошибка GitHub (HTTP \(code))."
+            case .missing: "Файл игры пока недоступен."
+            case .incompatible: "В сохранённой версии не хватает файлов запуска. Папка не изменена."
+            case .http(let code): "Сервер файлов вернул HTTP \(code)."
             }
         }
     }
@@ -90,7 +100,7 @@ enum GameDownload {
         let task = URLSession.shared.downloadTask(with: request) { file, response, error in
             do {
                 if let error { throw error }
-                guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else { throw Failure.invalid }
+                guard let http = response as? HTTPURLResponse, http.url == url, url.scheme == "https" else { throw Failure.invalid }
                 if http.statusCode == 404 { throw Failure.missing }
                 guard http.statusCode == 200 else { throw Failure.http(http.statusCode) }
                 guard let file, let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
@@ -164,7 +174,7 @@ enum GameDownload {
         var ends = [String: Int]()
         var names = Set<String>()
         for part in manifest.parts {
-            guard (1...(limit + 65536)).contains(part.size), !part.records.isEmpty else { throw Failure.invalid }
+            guard (1...(limit + 65536)).contains(part.size), (1...25000).contains(part.records.count), isHash(part.sha256) else { throw Failure.invalid }
             var remaining = limit
             for record in part.records {
                 let name = record.path
@@ -244,35 +254,64 @@ enum GameDownload {
     }
 
     static func install(quick: Bool = false, progress: @escaping Report) async throws -> Int {
-        let index = URL(string: "https://raw.githubusercontent.com/kokoshneyne05/blur-game-files/main/catalog.json")!
-        let meta = Transfer(title: "Проверка версии", completed: 0, total: 0, maximum: 16 * 1024 * 1024)
-        let info = try await fetch(index, transfer: meta, progress: progress)
-        let catalog = try JSONDecoder().decode(Catalog.self, from: info)
-        guard catalog.tag.range(of: #"^game-v[0-9]+$"#, options: .regularExpression) != nil else { throw Failure.invalid }
-        // Only a completed installation or full verification records a trusted catalog.
-        let receipt = home.appendingPathComponent("verified-catalog")
-        let signature = Data(digest(info).utf8)
-        if quick, available, (try? Data(contentsOf: receipt)) == signature,
-           ["index.html", "menu.html", "play.html"].allSatisfy({ FileManager.default.isReadableFile(atPath: installed.appendingPathComponent($0).path) }) {
-            return 0
+        let count = try await installBase(quick: quick, progress: progress)
+        // The base is immutable, but the live overlay is always fetched anew on both paths.
+        let meta = Transfer(title: "Проверка обновлений", completed: 0, total: 0, maximum: overlayMetadataLimit)
+        let index = try await fetch(overlayIndex, transfer: meta, progress: progress)
+        let downloaded = try await stageOverlay(index, at: home, progress: progress) { url, transfer in
+            try await fetch(url, transfer: transfer, progress: progress)
         }
-        let base = URL(string: "https://github.com/kokoshneyne05/blur-game-files/releases/download/\(catalog.tag)/")!
+        return count + downloaded
+    }
+
+    private static func installBase(quick: Bool, progress: @escaping Report) async throws -> Int {
+        let receipt = home.appendingPathComponent("verified-catalog")
+        let repairing = home.appendingPathComponent("repair-target")
+        let signature = Data(catalogHash.utf8)
+        let fm = FileManager.default
+        if available {
+            let ready = ["index.html", "menu.html", "play.html"]
+                .allSatisfy { fm.isReadableFile(atPath: installed.appendingPathComponent($0).path) }
+            let known = (try? Data(contentsOf: receipt)) == signature
+            let pending = (try? Data(contentsOf: repairing)) == signature
+            if known, quick, ready, !pending { return 0 }
+            if !known && !pending {
+                // Older builds may have verified a different release (for example v4). Do not
+                // reinterpret it as a damaged v2 install or silently overwrite its data.
+                guard ready else { throw Failure.incompatible }
+                await progress(Status(title: "Проверка обновлений", file: "",
+                                      details: "Установленная версия сохранена.", fraction: 0))
+                return 0
+            }
+        }
+        let meta = Transfer(title: "Проверка версии", completed: 0, total: 0, maximum: metadataLimit)
+        let info = try await fetch(base.appendingPathComponent("catalog.json"), transfer: meta, progress: progress)
+        guard digest(info) == catalogHash else { throw Failure.invalid }
+        let catalog = try JSONDecoder().decode(Catalog.self, from: info)
+        guard catalog.tag == release, isHash(catalog.manifestHash),
+              (1...25000).contains(catalog.files.count), catalog.files.values.allSatisfy(isHash),
+              catalog.files["index.html"] != nil, catalog.files["menu.html"] != nil, catalog.files["play.html"] != nil
+        else { throw Failure.invalid }
+        let base = Self.base.appendingPathComponent(catalog.tag, isDirectory: true)
         let raw = try await fetch(base.appendingPathComponent("manifest.json"), transfer: meta, progress: progress)
         let hash = digest(raw)
         guard hash == catalog.manifestHash else { throw Failure.invalid }
         let manifest = try JSONDecoder().decode(Manifest.self, from: raw)
         try validate(manifest)
         guard Set(manifest.parts.flatMap { $0.records.map(\.path) }) == Set(catalog.files.keys) else { throw Failure.invalid }
-        let fm = FileManager.default
         var root = home
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try root.setResourceValues(values)
         let repair = available
-        if fm.fileExists(atPath: receipt.path) { try fm.removeItem(at: receipt) }
         let needed = repair ? try await changed(catalog, in: installed, progress: progress) : Set(catalog.files.keys)
-        if needed.isEmpty { try signature.write(to: receipt, options: .atomic); return 0 }
+        if needed.isEmpty {
+            try signature.write(to: receipt, options: .atomic)
+            try? fm.removeItem(at: repairing)
+            return 0
+        }
+        if repair { try signature.write(to: repairing, options: .atomic) }
         let staging = root.appendingPathComponent(repair ? "repair" : "partial", isDirectory: true)
         let marker = root.appendingPathComponent(repair ? "repair-progress" : "progress")
         let identity = repair ? hash + digest(Data(needed.sorted().joined(separator: "\0").utf8)) : hash
@@ -323,6 +362,130 @@ enum GameDownload {
         }
         try? fm.removeItem(at: marker)
         try signature.write(to: receipt, options: .atomic)
+        try? fm.removeItem(at: repairing)
         return needed.count
+    }
+
+    private static func isHash(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    struct Overlay: Decodable, Sendable {
+        struct Item: Decodable, Sendable {
+            let path, hash: String
+            let size: Int
+        }
+        let schema: Int
+        let release: String
+        let files: [Item]
+
+        func validate() throws {
+            guard schema == 1, (1...200).contains(files.count),
+                  release.range(of: #"\A[a-z0-9][a-z0-9-]{0,62}\z"#, options: .regularExpression) != nil else {
+                throw Failure.invalid
+            }
+            var paths = Set<String>(), total = 0
+            for file in files {
+                guard file.path.utf8.count <= 200,
+                      file.path.range(of: #"\A(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:html?|m?js|css|json)\z"#,
+                                      options: .regularExpression) != nil,
+                      paths.insert(file.path.lowercased()).inserted,
+                      (1...(4 * 1024 * 1024)).contains(file.size), GameDownload.isHash(file.hash) else {
+                    throw Failure.invalid
+                }
+                total += file.size
+            }
+            guard total <= 24 * 1024 * 1024 else { throw Failure.invalid }
+        }
+
+        func url(for path: String) -> URL {
+            path.split(separator: "/").reduce(updates.appendingPathComponent("updates").appendingPathComponent(release)) {
+                $0.appendingPathComponent(String($1))
+            }
+        }
+    }
+
+    private struct ActiveOverlay: Codable, Sendable {
+        let manifestHash: String
+        let directory: String
+
+        static func validDirectory(_ name: String) -> Bool {
+            name.range(of: #"\Asnapshot-[0-9a-f]{32}\z"#, options: .regularExpression) != nil
+        }
+
+        static func read(from root: URL) -> ActiveOverlay? {
+            guard let data = try? Data(contentsOf: root.appendingPathComponent("active.json")), data.count <= 512,
+                  let marker = try? JSONDecoder().decode(ActiveOverlay.self, from: data),
+                  GameDownload.isHash(marker.manifestHash), validDirectory(marker.directory) else { return nil }
+            let folder = root.appendingPathComponent(marker.directory, isDirectory: true)
+            guard let attrs = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  attrs.isDirectory == true, attrs.isSymbolicLink != true else { return nil }
+            return marker
+        }
+    }
+
+    // Only the managed copy gets overlay data; folders the user picked remain read-only.
+    static func activeOverlay(at gameHome: URL = home) -> URL? {
+        let root = gameHome.appendingPathComponent(overlayDirectory, isDirectory: true)
+        return ActiveOverlay.read(from: root).map { root.appendingPathComponent($0.directory, isDirectory: true) }
+    }
+
+    private static func content(in folder: URL?, item: Overlay.Item) -> Data? {
+        guard let file = folder?.appendingPathComponent(item.path),
+              let attrs = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              attrs.isRegularFile == true, attrs.isSymbolicLink != true, attrs.fileSize == item.size,
+              let data = try? Data(contentsOf: file), data.count == item.size, digest(data) == item.hash else { return nil }
+        return data
+    }
+
+    // Activate a complete verified snapshot with a single atomic marker write. Old snapshots
+    // don't modify installed data or the loopback origin that stores player progress.
+    static func stageOverlay(_ index: Data, at gameHome: URL, progress: @escaping Report,
+                             download: @Sendable (URL, Transfer) async throws -> Data) async throws -> Int {
+        guard index.count <= overlayMetadataLimit else { throw Failure.invalid }
+        let overlay = try JSONDecoder().decode(Overlay.self, from: index)
+        try overlay.validate()
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let root = gameHome.appendingPathComponent(overlayDirectory, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let prior = ActiveOverlay.read(from: root)
+        let source = prior.map { root.appendingPathComponent($0.directory, isDirectory: true) }
+        let hash = digest(index)
+        if prior?.manifestHash == hash, overlay.files.allSatisfy({ content(in: source, item: $0) != nil }) { return 0 }
+
+        let name = "snapshot-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let dest = root.appendingPathComponent(name, isDirectory: true)
+        try fm.createDirectory(at: dest, withIntermediateDirectories: false)
+        var committed = false
+        defer { if !committed { try? fm.removeItem(at: dest) } }
+        let total = overlay.files.reduce(0) { $0 + $1.size }
+        var done = 0, count = 0
+        for item in overlay.files {
+            try Task.checkCancellation()
+            let data: Data
+            if let cached = content(in: source, item: item) {
+                data = cached
+            } else {
+                data = try await download(overlay.url(for: item.path),
+                                          Transfer(title: "Обновление файлов", completed: done, total: total, maximum: item.size))
+                guard data.count == item.size, digest(data) == item.hash else { throw Failure.invalid }
+                count += 1
+            }
+            let output = dest.appendingPathComponent(item.path)
+            try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: output, options: .atomic)
+            done += data.count
+        }
+        try Task.checkCancellation()
+        try JSONEncoder().encode(ActiveOverlay(manifestHash: hash, directory: name))
+            .write(to: root.appendingPathComponent("active.json"), options: .atomic)
+        committed = true
+        // At most the current and previous snapshots remain. Failure never removes a known-good set.
+        for old in (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
+        where ActiveOverlay.validDirectory(old) && old != name && old != prior?.directory {
+            try? fm.removeItem(at: root.appendingPathComponent(old, isDirectory: true))
+        }
+        return count
     }
 }

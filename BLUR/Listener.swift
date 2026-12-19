@@ -20,12 +20,18 @@ final class Listener: Sendable {
     let token: String
     var ready: Bool { blur_ready(handle.pointer) }
 
-    init(root: URL, preferred: UInt16, owner: (any Sendable)? = nil, onlineOrigin: String? = nil, failure: @escaping BlurFailure) throws {
+    init(root: URL, preferred: UInt16, owner: (any Sendable)? = nil, onlineOrigin: String? = nil, overlay: URL? = nil, failure: @escaping BlurFailure) throws {
         let key = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         token = key
         handle = try Self.lifecycle.sync {
             let candidate: OpaquePointer?
-            if let onlineOrigin {
+            if let overlay {
+                if let onlineOrigin {
+                    candidate = blur_start_overlay(root.path, overlay.path, preferred, key, onlineOrigin, failure)
+                } else {
+                    candidate = blur_start_overlay(root.path, overlay.path, preferred, key, nil, failure)
+                }
+            } else if let onlineOrigin {
                 candidate = blur_start_online(root.path, preferred, key, onlineOrigin, failure)
             } else {
                 candidate = blur_start(root.path, preferred, key, failure)

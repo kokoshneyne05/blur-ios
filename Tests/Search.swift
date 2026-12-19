@@ -2,7 +2,8 @@ import Foundation
 
 @main
 struct SearchTests {
-    static func main() throws {
+    static func main() async throws {
+        try await OnlineTests.run()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
@@ -33,6 +34,10 @@ struct SearchTests {
         try fm.removeItem(at: root.appendingPathComponent("index.html"))
         try add("index.html")
         try expect(["index.html"])
+        precondition(!RaceOnline.offersOnline(root: root, file: "a/index.html"))
+        try add("a/play.html")
+        precondition(RaceOnline.offersOnline(root: root, file: "a/index.html"))
+        precondition(!RaceOnline.offersOnline(root: root, file: "b/index.html"))
         let listener = try Listener(root: root, preferred: 0) { _,_ in }
         precondition(listener.ready && listener.port > 0 && listener.token.count == 32)
         do {

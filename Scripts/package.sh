@@ -30,8 +30,7 @@ done < <(awk '$1 ~ /^@rpath\// && $1 !~ /^@rpath\/libswift/ {print $1}' "$produc
 stage=$(mktemp -d)
 mkdir -p "$stage/Payload" dist
 ditto "$app" "$stage/Payload/BLUR.app"
-gh release download v1.0.0-build.10.1-online -R kokoshneyne05/blur-ios -p BLUR.ipa -D "$stage/previous"
-python3 Scripts/configure_online.py "$stage/previous/BLUR.ipa" "$stage/Payload/BLUR.app"
+python3 Scripts/configure_online.py "$stage/Payload/BLUR.app"
 (cd "$stage" && /usr/bin/zip -qry BLUR.ipa Payload)
 mv "$stage/BLUR.ipa" dist/BLUR.ipa
 cd dist
@@ -42,7 +41,7 @@ with zipfile.ZipFile("BLUR.ipa") as z:
     base = "Payload/BLUR.app/"
     assert all(n == "Payload/" or n.startswith(base) for n in z.namelist())
     assert not any(n.endswith((".html",".mjs",".swift",".c")) or "/Fixture/" in n for n in z.namelist())
-    assert z.read(base+"BLURRaceServer.txt").decode() == plistlib.loads(z.read(base+"Info.plist"))["BLURRaceServer"]
+    assert z.read(base+"BLURRaceServer.txt").decode() == plistlib.loads(z.read(base+"Info.plist"))["BLURRaceServer"] == "wss://blur.abdm.dpdns.org"
     assert z.getinfo(base+"BLUR").external_attr >> 16 & 0o111
     assert z.getinfo(base+"Assets.car").file_size > 0
     assert plistlib.loads(z.read(base+"Info.plist"))["CFBundleExecutable"] == "BLUR"

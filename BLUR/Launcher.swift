@@ -16,6 +16,7 @@ final class Launcher: UIViewController, WKNavigationDelegate {
     private var playing = false
     private var pendingFailure: (LaunchError, (() -> Void)?)?
     private var operation: Task<Void, Never>?
+    private var onlineTicket: RaceOnline.Ticket?
     private var session: Session?
     private var web: WKWebView?
     private var retryAction: (() -> Void)?
@@ -46,85 +47,114 @@ final class Launcher: UIViewController, WKNavigationDelegate {
     }
 
     private func launchInstalled() {
-        do {
-            let folder = try Folder(GameDownload.installed)
-            open(folder, "index.html")
-        } catch { fail(.access) }
+        do { open(try Folder(GameDownload.installed), "index.html") }
+        catch { fail(.access) }
     }
 
-    private func open(_ folder: Folder, _ file: String, gameID: UUID? = nil, preferred: UInt16? = nil) {
+    private func chooseMode(_ folder: Folder, _ file: String, gameID: UUID? = nil,
+                            preferred: UInt16? = nil, message: String? = nil) {
+        guard RaceOnline.offersOnline(root: folder.root, file: file) else {
+            open(folder, file, gameID: gameID, preferred: preferred, online: false); return
+        }
+        let cached = onlineTicket?.usable() == true
+        let box = UIAlertController(title: "Как открыть BLUR?",
+            message: message ?? (cached ? "Вход в онлайн уже подтверждён." : "Для онлайна введите тот же пароль, что и в веб-лаунчере."),
+            preferredStyle: .alert)
+        if !cached {
+            box.addTextField { field in
+                field.placeholder = "Пароль онлайна"
+                field.isSecureTextEntry = true
+                field.autocapitalizationType = .none
+                field.autocorrectionType = .no
+                field.spellCheckingType = .no
+            }
+        }
+        box.addAction(UIAlertAction(title: "Играть онлайн", style: .default) { [weak self, weak box] _ in
+            let password = box?.textFields?.first?.text
+            box?.textFields?.first?.text = nil
+            self?.open(folder, file, gameID: gameID, preferred: preferred, online: true, password: password)
+        })
+        box.addAction(UIAlertAction(title: "Играть офлайн", style: .default) { [weak self, weak box] _ in
+            box?.textFields?.first?.text = nil
+            self?.open(folder, file, gameID: gameID, preferred: preferred, online: false)
+        })
+        box.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+        // A fast local validation can return before UIAlertController finishes dismissing.
+        let show = { [weak self] in
+            guard let self, self.presentedViewController == nil else { return }
+            self.present(box, animated: true)
+        }
+        if let closing = presentedViewController, closing.isBeingDismissed,
+           let transition = closing.transitionCoordinator {
+            transition.animate(alongsideTransition: nil) { _ in show() }
+        } else if let last = presentedViewController as? UIAlertController {
+            last.dismiss(animated: false, completion: show)
+        } else { show() }
+    }
+
+    private func open(_ folder: Folder, _ file: String, gameID: UUID? = nil, preferred: UInt16? = nil,
+                      online: Bool? = nil, password: String? = nil) {
+        let eligible = RaceOnline.offersOnline(root: folder.root, file: file)
+        if online == nil && eligible {
+            chooseMode(folder, file, gameID: gameID, preferred: preferred); return
+        }
         operation?.cancel()
         let existing = games.first { $0.selection.file == file &&
             ($0.folderKey == folder.portKey || $0.selection.bookmark == folder.bookmark) }
         let id = gameID ?? existing?.id ?? UUID()
         let port = preferred ?? existing?.selection.port ?? 0
-        let gameDirectory = folder.root.appendingPathComponent(file).deletingLastPathComponent()
-        let endpoint = FileManager.default.fileExists(atPath: gameDirectory.appendingPathComponent("play.html").path)
-            ? OnlineEndpoint.bundled : nil
+        let wantsOnline = online == true && eligible
         let reserved = Set<UInt16>(games.compactMap { $0.id == id ? nil : $0.selection.port })
-        retryAction = { [weak self] in self?.open(folder, file, gameID: id, preferred: port) }
+        // A retry never retains a password. Ask again for online; offline stays offline.
+        let reopen: (UInt16) -> Void = { [weak self] newPort in
+            if wantsOnline { self?.chooseMode(folder, file, gameID: id, preferred: newPort) }
+            else { self?.open(folder, file, gameID: id, preferred: newPort, online: false) }
+        }
+        retryAction = { reopen(port) }
         operation = Task { [weak self] in
             do {
                 try await background { try Library.validate(folder.root, file) }
                 try Task.checkCancellation()
                 guard let self else { return }
                 clearGame()
-                let listener = try await background { try Session.start(folder, preferred: port, excluding: reserved, onlineOrigin: endpoint?.origin) }
+                let listener = try await background {
+                    try Session.start(folder, preferred: port, excluding: reserved,
+                                      onlineOrigin: wantsOnline ? RaceOnline.origin : nil)
+                }
                 try Task.checkCancellation()
-                try await load(Session(folder, file, listener: listener), gameID: id, endpoint: endpoint)
+                var ticket: RaceOnline.Ticket?
+                if wantsOnline {
+                    if let existing = onlineTicket, existing.usable() { ticket = existing }
+                    else {
+                        guard let password, !password.isEmpty else { throw RaceOnline.Failure.wrongPassword }
+                        ticket = try await RaceOnline.login(password: password, port: listener.port)
+                        try Task.checkCancellation()
+                        onlineTicket = ticket
+                    }
+                }
+                try await load(Session(folder, file, listener: listener), gameID: id, ticket: ticket)
+            } catch let error as RaceOnline.Failure {
+                guard !Task.isCancelled else { return }
+                self?.onlineTicket = nil
+                self?.chooseMode(folder, file, gameID: id, preferred: port, message: error.localizedDescription)
             } catch {
                 if !Task.isCancelled {
-                    self?.fail(error as? LaunchError ?? .load, alternate: { [weak self] in
-                        self?.open(folder, file, gameID: id, preferred: 0)
-                    })
+                    self?.fail(error as? LaunchError ?? .load, alternate: { reopen(0) })
                 }
             }
         }
     }
 
-    private func load(_ next: Session, gameID: UUID, endpoint: OnlineEndpoint?) async throws {
+    private func load(_ next: Session, gameID: UUID, ticket: RaceOnline.Ticket?) async throws {
         let url = try Library.address(next.port, next.file)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.userContentController.add(DiagnosticBridge(self), name: DiagnosticBridge.name)
         config.userContentController.addUserScript(WKUserScript(
             source: DiagnosticBridge.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        if let endpoint {
-            let encoded = try JSONEncoder().encode(endpoint.url.absoluteString)
-            let literal = String(decoding: encoded, as: UTF8.self)
-            let script = """
-            (() => {
-                if (location.origin !== "http://127.0.0.1:\(next.port)") return;
-                const target = \(literal);
-                Object.defineProperty(window, "GC_BLUR_NET", {get: () => false, set: () => {}});
-                const NativeSocket = window.WebSocket;
-                class GameSocket extends NativeSocket {
-                    constructor(_url, protocols) {
-                        super(target, protocols);
-                        const report = info => {
-                            try { window.webkit.messageHandlers.blurDiagnostic.postMessage({
-                                type: "network", target: new URL(target).hostname, info
-                            }); } catch {}
-                        };
-                        this.addEventListener("open", () => report("Соединение установлено"));
-                        this.addEventListener("error", () => report("Не удалось подключиться по WebSocket"));
-                        this.addEventListener("close", event => {
-                            if (!event.wasClean) report("Соединение прервано · " + event.code);
-                        });
-                    }
-                }
-                Object.defineProperty(window, "WebSocket", {value: GameSocket, writable: false, configurable: false});
-                const page = new URL(location.href);
-                page.searchParams.set("netsrv", target);
-                history.replaceState(history.state, "", page.href);
-                for (const [storage, key] of [[sessionStorage,"blur.net"],[localStorage,"blur.net.resume"]]) {
-                    try {
-                        const old = JSON.parse(storage.getItem(key) || "null");
-                        if (old && old.url !== target) storage.removeItem(key);
-                    } catch (_) {}
-                }
-            })();
-            """
+        if let ticket {
+            let script = ticket.script(port: next.port)
+            guard !script.isEmpty else { throw RaceOnline.Failure.invalidSession }
             config.userContentController.addUserScript(WKUserScript(
                 source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
@@ -157,10 +187,10 @@ final class Launcher: UIViewController, WKNavigationDelegate {
         diagnostics.removeAll(keepingCapacity: true)
         diagnosticStart = Date()
         installDiagnosticButton()
-        if let endpoint {
-            record("Сервер гонок · " + endpoint.origin)
+        if ticket != nil {
+            record("Сервер гонок · " + RaceOnline.origin)
         } else if next.folder.root == GameDownload.installed {
-            record("Сервер гонок не настроен в этой сборке")
+            record("Игра запущена офлайн")
         }
         firstMissingScript = false
         loading = true
@@ -256,7 +286,9 @@ final class Launcher: UIViewController, WKNavigationDelegate {
 
     private func record(_ value: String) {
         guard diagnostics.count < 90 else { return }
-        let line = String(value.prefix(510))
+        let redacted = value.replacingOccurrences(of: #"v1_[0-9a-z]{8,10}_[0-9a-f]{24}_[0-9a-f]{64}"#,
+                                                   with: "[пропуск]", options: .regularExpression)
+        let line = String(redacted.prefix(510))
             .components(separatedBy: CharacterSet.controlCharacters).joined(separator: " ")
         guard !line.isEmpty, !diagnostics.contains(where: { $0.hasSuffix("  " + line) }) else { return }
         diagnostics.append(String(format: "%5.1f с", max(0, Date().timeIntervalSince(diagnosticStart))) + "  " + line)
@@ -360,6 +392,7 @@ final class Launcher: UIViewController, WKNavigationDelegate {
     }
 
     func stop() {
+        onlineTicket = nil
         operation?.cancel()
         retryAction = nil
         clearGame()
@@ -379,10 +412,11 @@ final class Launcher: UIViewController, WKNavigationDelegate {
         fail(error, alternate: alternate)
     }
 
-    private func alert(_ message: String, retry: (() -> Void)?, alternate: (() -> Void)? = nil) {
+    private func alert(_ message: String, retry: (() -> Void)?, alternate: (() -> Void)? = nil,
+                       alternateTitle: String = "Другой порт") {
         let box = UIAlertController(title: "BLUR", message: message, preferredStyle: .alert)
         if let retry { box.addAction(UIAlertAction(title: "Повторить", style: .default) { _ in retry() }) }
-        if let alternate { box.addAction(UIAlertAction(title: "Другой порт", style: .default) { _ in alternate() }) }
+        if let alternate { box.addAction(UIAlertAction(title: alternateTitle, style: .default) { _ in alternate() }) }
         box.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in
             self?.showHome()
         })
@@ -433,7 +467,16 @@ final class Launcher: UIViewController, WKNavigationDelegate {
             } catch {
                 guard !Task.isCancelled else { return }
                 box.dismiss(animated: false) { [weak self] in
-                    self?.alert(error.localizedDescription, retry: { [weak self] in self?.runTransfer(launch: launch) })
+                    guard let self else { return }
+                    let fm = FileManager.default
+                    let playable = launch && GameDownload.available
+                        && !fm.fileExists(atPath: GameDownload.home.appendingPathComponent("repair-target").path)
+                        && ["index.html", "menu.html", "play.html"].allSatisfy {
+                            fm.isReadableFile(atPath: GameDownload.installed.appendingPathComponent($0).path)
+                        }
+                    alert(error.localizedDescription, retry: { [weak self] in self?.runTransfer(launch: launch) },
+                          alternate: playable ? { [weak self] in self?.launchInstalled() } : nil,
+                          alternateTitle: "Открыть без обновления")
                 }
             }
         }

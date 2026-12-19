@@ -150,3 +150,43 @@ conn.sendall(b"GET /")
 s.blur_stop(server)
 conn.close()
 print("Restart on same port and shutdown passed")
+
+
+# Managed downloaded layers override only their listed paths. No change to cookie,
+# origin/port continuity or the base directory; absent files fall back to base.
+s.blur_start_overlay.restype = c.c_void_p
+s.blur_start_overlay.argtypes = [c.c_char_p, c.c_char_p, c.c_ushort, c.c_char_p, c.c_char_p, c.c_void_p]
+overlay = root.parent / "overrides"
+(overlay / "assets").mkdir(parents=True)
+(overlay / "assets/test.css").write_text("/* verified overlay CSS */", encoding="utf-8")
+(overlay / "assets/new-version.js").write_text("export const version = 2;", encoding="utf-8")
+os.symlink(root/"index.html", overlay/"never-follow.html")
+token = b"1234567890ABCDEF1234567890ABCDEF"
+endpoint = b"wss://blur.abdm.dpdns.org"
+old_port = port
+server = s.blur_start_overlay(os.fsencode(root), os.fsencode(overlay), old_port, token, endpoint, None)
+assert server and s.blur_port(server) == old_port
+def get_layer(path, headers={}):
+    conn = http.client.HTTPConnection("127.0.0.1", old_port, timeout=3)
+    try:
+        conn.request("GET", path, headers=headers)
+        response = conn.getresponse()
+        return response.status, response.read(), dict(response.getheaders())
+    finally:
+        conn.close()
+try:
+    cookie = {"Cookie":"blur_session="+token.decode()}
+    assert get_layer("/assets/test.css")[0] == 403
+    status, data, headers = get_layer("/assets/test.css",cookie)
+    assert status == 200 and data == b"/* verified overlay CSS */" and "text/css" in headers["Content-Type"]
+    assert endpoint.decode() in headers["Content-Security-Policy"]
+    assert get_layer("/assets/new-version.js",cookie)[1] == b"export const version = 2;"
+    assert get_layer("/index.html",cookie)[1] == (root/"index.html").read_bytes()
+    assert get_layer("/never-follow.html",cookie)[0] == 404
+    assert get_layer("/%2e%2e/overrides/assets/test.css",cookie)[0] == 404
+    assert get_layer("/assets/test.css",dict(cookie, **{"If-None-Match":headers["ETag"]}))[0] == 304
+    assert get_layer("/assets/test.css",dict(cookie, Range="bytes=0-4"))[:2] == (206,data[:5])
+finally:
+    s.blur_stop(server)
+assert b"verified overlay CSS" not in (root/"assets/test.css").read_bytes()
+print("Versioned overlay shadow, fallback, no base writes, cookie policy and stable port passed")
