@@ -1,0 +1,20 @@
+name: Publish BLUR Android
+on:
+  push:
+    branches: [android/blur-1.0]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          cd Android
+          sha256sum -c BLUR.apk.sha256
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose BLUR.apk
+          gh release create android-v1.0 BLUR.apk BLUR.apk.sha256 --target "$GITHUB_SHA" --latest=false --title 'BLUR для Android 1.0' --notes 'Android 8.0+ с WebGL 2. Установите APK и нажмите «Скачать BLUR». Для игровых файлов потребуется около 5 ГБ. Держите приложение открытым во время загрузки. Лаунчер проверяет обновления при запуске игры.'
+        env:
+          GH_TOKEN: ${{ github.token }}
