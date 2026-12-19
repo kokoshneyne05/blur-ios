@@ -4,7 +4,7 @@ enum LaunchError: LocalizedError {
     case access, noHTML, invalid, busy, server, load, terminated, resource
     var errorDescription: String? {
         switch self {
-        case .access: "Папка недоступна или разрешение на чтение утрачено. Выберите папку заново."
+        case .access: "Папка недоступна или разрешение на чтение утрачено. Проверьте файлы BLUR."
         case .noHTML: "В папке и её подпапках не найден HTML-файл."
         case .invalid: "Стартовый HTML-файл отсутствует, недоступен или повреждён."
         case .busy: "Порт игры занят. Повторите запуск или используйте другой порт. На другом порту прежние сохранения могут быть недоступны."

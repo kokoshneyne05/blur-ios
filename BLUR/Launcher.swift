@@ -1,6 +1,5 @@
 import UIKit
 import WebKit
-import UniformTypeIdentifiers
 import OSLog
 
 private func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
@@ -11,10 +10,7 @@ private func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T)
 }
 
 @MainActor
-final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDelegate, UITableViewDataSource, UITableViewDelegate {
-    static let shortcut = "com.personal.blurlauncher.choose"
-    var pickOnLaunch = false
-    private var started = false
+final class Launcher: UIViewController, WKNavigationDelegate {
     private var active = false
     private var loading = false
     private var playing = false
@@ -25,9 +21,6 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     private var retryAction: (() -> Void)?
     private var games: [SavedGame] = []
     private var currentGame: UUID?
-    private let shelf = UIView()
-    private let table = UITableView(frame: .zero, style: .plain)
-    private let empty = UILabel()
     private var backButton: UIButton?
     private var firstMissingScript = false
     private var diagnostics: [String] = []
@@ -42,102 +35,21 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         super.viewDidLoad()
         view.backgroundColor = .black
         games = GameShelf.read()
-        installShelf()
+        installHome()
         NotificationCenter.default.addObserver(self, selector: #selector(localFailure(_:)),
                                                name: .blurFailure, object: nil)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if !started {
-            started = true
-            if pickOnLaunch { choose() }
-        } else {
-            showPending()
-        }
+        showPending()
     }
 
-    func choose() {
-        guard !removingGame else { return }
-        guard started, viewIfLoaded?.window != nil else { pickOnLaunch = true; return }
-        if presentedViewController is UIDocumentPickerViewController { return }
-        operation?.cancel()
-        pendingFailure = nil
-        if presentedViewController != nil {
-            dismiss(animated: false) { [weak self] in self?.choose() }
-            return
-        }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        picker.delegate = self
-        picker.allowsMultipleSelection = false
-        picker.modalPresentationStyle = .fullScreen
-        present(picker, animated: false)
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        afterPicker(controller) { [weak self] in self?.resumePrevious() }
-    }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        afterPicker(controller) { [weak self] in
-            guard let url = urls.first else { self?.resumePrevious(); return }
-            self?.scan(url)
-        }
-    }
-
-    private func afterPicker(_ picker: UIViewController, _ completion: @escaping @MainActor @Sendable () -> Void) {
-        if let transition = picker.transitionCoordinator, transition.isAnimated,
-           transition.animate(alongsideTransition: nil, completion: { _ in completion() }) { return }
-        if picker.presentingViewController != nil {
-            picker.dismiss(animated: false, completion: completion)
-        } else { completion() }
-    }
-
-    private func resumePrevious() {
-        if let currentGame, playing {
-            retryAction = { [weak self] in self?.restore(currentGame) }
-            showPending()
-        } else {
-            showShelf()
-        }
-    }
-
-    private func restore(_ id: UUID) {
-        guard let game = games.first(where: { $0.id == id }) else { showShelf(); return }
-        let selection = game.selection
-        operation?.cancel()
-        retryAction = { [weak self] in self?.restore(id) }
-        operation = Task { [weak self] in
-            do {
-                let folder = try await background { try Folder.restore(selection) }
-                try Task.checkCancellation()
-                self?.open(folder, selection.file, gameID: id, preferred: selection.port)
-            } catch { if !Task.isCancelled { self?.fail(.access) } }
-        }
-    }
-
-    private func scan(_ url: URL) {
-        operation?.cancel()
-        retryAction = { [weak self] in self?.scan(url) }
-        operation = Task { [weak self] in
-            do {
-                let (folder, paths) = try await background {
-                    let folder = try Folder(url)
-                    return (folder, try Library.entries(in: folder.root))
-                }
-                try Task.checkCancellation()
-                guard let self else { return }
-                if paths.count == 1 { open(folder, paths[0]); return }
-                let list = UIAlertController(title: "Выберите стартовый файл", message: nil, preferredStyle: .alert)
-                for path in paths {
-                    list.addAction(UIAlertAction(title: path, style: .default) { [weak self] _ in
-                        self?.open(folder, path)
-                    })
-                }
-                list.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in self?.resumePrevious() })
-                present(list, animated: true)
-            } catch { if !Task.isCancelled { self?.fail(error as? LaunchError ?? .access) } }
-        }
+    private func launchInstalled() {
+        do {
+            let folder = try Folder(GameDownload.installed)
+            open(folder, "index.html")
+        } catch { fail(.access) }
     }
 
     private func open(_ folder: Folder, _ file: String, gameID: UUID? = nil, preferred: UInt16? = nil) {
@@ -289,12 +201,12 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         do {
             try GameShelf.write(revised)
             games = revised
-            refreshShelf()
+            refreshHome()
         } catch { fail(.access); return }
         loading = false
         playing = true
         updateIdle()
-        retryAction = { [weak self] in self?.restore(id) }
+        retryAction = { [weak self] in self?.downloadGame() }
         if firstMissingScript { firstMissingScript = false; fail(.resource) }
     }
 
@@ -425,7 +337,7 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
             do {
                 try await background { try Library.validate(folder.root, file) }
                 guard let self, let current, self.session === current else { return }
-                if !current.ready, let id = self.currentGame { self.restore(id) }
+                if !current.ready { self.downloadGame() }
             } catch {
                 if let current, self?.session === current { self?.fail(error as? LaunchError ?? .access) }
             }
@@ -471,9 +383,8 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
         let box = UIAlertController(title: "BLUR", message: message, preferredStyle: .alert)
         if let retry { box.addAction(UIAlertAction(title: "Повторить", style: .default) { _ in retry() }) }
         if let alternate { box.addAction(UIAlertAction(title: "Другой порт", style: .default) { _ in alternate() }) }
-        box.addAction(UIAlertAction(title: "Выбрать другую папку", style: .default) { [weak self] _ in self?.choose() })
         box.addAction(UIAlertAction(title: "Отмена", style: .cancel) { [weak self] _ in
-            self?.showShelf()
+            self?.showHome()
         })
         present(box, animated: true)
     }
@@ -483,17 +394,14 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
 
     private let verifyButton = UIButton(configuration: .tinted())
 
-    @objc private func verifyFiles() { runTransfer() }
+    @objc private func verifyFiles() { runTransfer(launch: false) }
+    @objc private func downloadGame() { runTransfer(launch: true) }
 
-    @objc private func downloadGame() {
-        if GameDownload.available { scan(GameDownload.installed); return }
-        runTransfer()
-    }
-
-    private func runTransfer() {
+    private func runTransfer(launch: Bool) {
         guard !downloading, presentedViewController == nil else { return }
-        let repair = GameDownload.available
-        let box = UIAlertController(title: "Скачать BLUR", message: "Подключение к GitHub…", preferredStyle: .alert)
+        if web != nil { clearGame() }
+        let box = UIAlertController(title: GameDownload.available ? "Проверка обновлений" : "Скачать BLUR",
+                                    message: "Подключение к GitHub…", preferredStyle: .alert)
         box.addAction(UIAlertAction(title: "Приостановить", style: .cancel) { [weak self] _ in
             self?.operation?.cancel()
         })
@@ -505,18 +413,17 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
             guard let self, let box else { return }
             defer { downloading = false; updateIdle() }
             do {
-                let count = try await GameDownload.install { [weak box] status in
+                let count = try await GameDownload.install(quick: launch) { [weak box] status in
                     let percent = Int(status.fraction * 100)
                     box?.title = status.title
                     box?.message = [status.file, status.speed, status.details + (percent > 0 ? " · \(percent)%" : "")]
                         .filter { !$0.isEmpty }.joined(separator: "\n")
                 }
                 try Task.checkCancellation()
-                downloadButton.configuration?.title = "Открыть BLUR"
-                verifyButton.isHidden = false
+                refreshHome()
                 box.dismiss(animated: false) { [weak self] in
                     guard let self else { return }
-                    if !repair { scan(GameDownload.installed); return }
+                    if launch { launchInstalled(); return }
                     let summary = count == 0 ? "Все файлы в порядке." : "Обновлено файлов — \(count)."
                     let result = UIAlertController(title: "Проверка завершена", message: summary, preferredStyle: .alert)
                     result.addAction(UIAlertAction(title: "Открыть BLUR", style: .default) { [weak self] _ in self?.downloadGame() })
@@ -526,160 +433,95 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
             } catch {
                 guard !Task.isCancelled else { return }
                 box.dismiss(animated: false) { [weak self] in
-                    self?.alert(error.localizedDescription, retry: { [weak self] in self?.runTransfer() })
+                    self?.alert(error.localizedDescription, retry: { [weak self] in self?.runTransfer(launch: launch) })
                 }
             }
         }
     }
 
-    private func installShelf() {
-        shelf.backgroundColor = UIColor(red: 0.045, green: 0.055, blue: 0.075, alpha: 1)
-        shelf.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(shelf)
-        let area = shelf.safeAreaLayoutGuide
-        let title = UILabel()
-        title.text = "Библиотека игр"
-        title.font = .preferredFont(forTextStyle: .largeTitle)
-        title.textColor = .white
-        title.adjustsFontForContentSizeCategory = true
-        var addStyle = UIButton.Configuration.filled()
-        addStyle.title = "Добавить игру"
-        addStyle.image = UIImage(systemName: "plus")
-        addStyle.imagePadding = 7
-        let add = UIButton(configuration: addStyle, primaryAction: UIAction { [weak self] _ in self?.choose() })
-        downloadButton.configuration?.title = GameDownload.available ? "Открыть BLUR" : "Скачать BLUR"
+    private func installHome() {
+        let photo = UIImageView(image: UIImage(named: "Backdrop"))
+        photo.contentMode = .scaleAspectFill
+        photo.clipsToBounds = true
+        photo.frame = view.bounds
+        photo.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(photo)
+        let shade = UIView(frame: view.bounds)
+        shade.backgroundColor = UIColor(red: 0.01, green: 0.04, blue: 0.09, alpha: 0.34)
+        shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(shade)
+
+        let mint = UIColor(red: 0.37, green: 1, blue: 0.78, alpha: 1)
+        let ink = UIColor(red: 0.025, green: 0.066, blue: 0.095, alpha: 1)
+        func style(_ button: UIButton, _ title: String, _ symbol: String, primary: Bool = false) {
+            var config = UIButton.Configuration.filled()
+            config.title = title
+            config.image = UIImage(systemName: symbol)
+            config.imagePadding = 10
+            config.baseForegroundColor = primary ? ink : .white
+            config.baseBackgroundColor = primary ? mint : ink.withAlphaComponent(0.91)
+            config.cornerStyle = .capsule
+            config.background.strokeWidth = 1
+            config.background.strokeColor = primary ? mint : UIColor.white.withAlphaComponent(0.32)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
+                var output = input
+                output.font = UIFont.systemFont(ofSize: primary ? 20 : 16, weight: primary ? .bold : .semibold)
+                return output
+            }
+            button.configuration = config
+            button.layer.shadowColor = UIColor.black.cgColor
+            button.layer.shadowOpacity = 0.32
+            button.layer.shadowRadius = 9
+            button.layer.shadowOffset = CGSize(width: 0, height: 4)
+        }
+        style(downloadButton, "Скачать BLUR", "arrow.down.circle.fill", primary: true)
+        style(verifyButton, "Проверить и обновить", "arrow.triangle.2.circlepath")
+        verifyButton.accessibilityHint = "Проверит файлы BLUR и скачает обновления"
         downloadButton.addTarget(self, action: #selector(downloadGame), for: .touchUpInside)
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        verifyButton.configuration?.title = "Проверить"
-        verifyButton.accessibilityLabel = "Проверить и обновить файлы BLUR"
-        verifyButton.isHidden = !GameDownload.available
         verifyButton.addTarget(self, action: #selector(verifyFiles), for: .touchUpInside)
-        title.text = "BLUR"
-        title.minimumScaleFactor = 0.6
-        let header = UIStackView(arrangedSubviews: [title, UIView(), verifyButton, downloadButton, add])
-        header.alignment = .center
-        header.spacing = 12
+        let actions = UIStackView(arrangedSubviews: [downloadButton, verifyButton])
+        actions.axis = .vertical
+        actions.spacing = 12
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(actions)
 
-        table.backgroundColor = .clear
-        table.separatorColor = UIColor.white.withAlphaComponent(0.13)
-        table.dataSource = self
-        table.delegate = self
-        table.rowHeight = UITableView.automaticDimension
-        table.estimatedRowHeight = 62
-        empty.text = "Скачай BLUR или добавь папку с HTML-игрой"
-        empty.textAlignment = .center
-        empty.textColor = .lightGray
-        empty.font = .preferredFont(forTextStyle: .body)
-        empty.numberOfLines = 0
-
-        for child in [header as UIView, table, empty] {
-            child.translatesAutoresizingMaskIntoConstraints = false
-            shelf.addSubview(child)
-        }
+        let telegram = UIButton(type: .system)
+        style(telegram, "Telegram  @Blur2027", "paperplane.fill")
+        telegram.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 18, bottom: 8, trailing: 18)
+        telegram.addAction(UIAction { _ in
+            UIApplication.shared.open(URL(string: "https://t.me/Blur2027")!)
+        }, for: .touchUpInside)
+        telegram.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(telegram)
+        let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            shelf.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            shelf.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            shelf.topAnchor.constraint(equalTo: view.topAnchor),
-            shelf.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            header.topAnchor.constraint(equalTo: area.topAnchor, constant: 12),
-            header.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 20),
-            header.trailingAnchor.constraint(equalTo: area.trailingAnchor, constant: -20),
-            table.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
-            table.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            table.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-            table.bottomAnchor.constraint(equalTo: area.bottomAnchor),
-            empty.centerXAnchor.constraint(equalTo: table.centerXAnchor),
-            empty.centerYAnchor.constraint(equalTo: table.centerYAnchor),
-            empty.widthAnchor.constraint(lessThanOrEqualTo: table.widthAnchor, multiplier: 0.9)
+            telegram.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            telegram.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            telegram.heightAnchor.constraint(equalToConstant: 44),
+            actions.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            actions.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            actions.widthAnchor.constraint(equalToConstant: 296),
+            downloadButton.heightAnchor.constraint(equalToConstant: 60),
+            verifyButton.heightAnchor.constraint(equalToConstant: 50)
         ])
-        refreshShelf()
+        refreshHome()
     }
 
-    private var removingGame = false
-
-    private func askRemoval(_ game: SavedGame) {
-        guard !removingGame, !downloading, web == nil, presentedViewController == nil else { return }
-        operation?.cancel()
-        retryAction = nil
-        pendingFailure = nil
-        let prompt = UIAlertController(title: "Удалить «\(game.title)»?",
-            message: "Если убрать игру только из списка, её файлы останутся на месте.",
-            preferredStyle: .alert)
-        prompt.addAction(UIAlertAction(title: "Только из списка", style: .default) { [weak self] _ in
-            self?.removeGame(game, files: nil)
-        })
-        prompt.addAction(UIAlertAction(title: "Удалить с файлами", style: .destructive) { [weak self] _ in
-            self?.confirmFiles(game)
-        })
-        prompt.addAction(UIAlertAction(title: "Отмена", style: .cancel))
-        present(prompt, animated: true)
-    }
-
-    private func confirmFiles(_ game: SavedGame) {
-        let snapshot = games
-        operation = Task { [weak self] in
-            do {
-                let folder = try await background { try GameShelf.deletionTarget(game, among: snapshot) }
-                guard let self, !Task.isCancelled, presentedViewController == nil else { return }
-                let local = folder.root == GameDownload.installed
-                let message = local
-                    ? "Файлы BLUR будут удалены с устройства. Для повторной установки понадобится скачать игру заново."
-                    : "Будет удалена вся папка со всеми файлами и подпапками, включая посторонние файлы. Если она в облаке, изменения затронут и другие устройства.\n\n\(folder.root.path)"
-                let box = UIAlertController(title: "Удалить файлы «\(game.title)»?", message: message, preferredStyle: .alert)
-                box.addAction(UIAlertAction(title: local ? "Удалить игру" : "Удалить всю папку", style: .destructive) { [weak self] _ in
-                    self?.removeGame(game, files: folder)
-                })
-                box.addAction(UIAlertAction(title: "Отмена", style: .cancel))
-                present(box, animated: true)
-            } catch {
-                if !Task.isCancelled { self?.removalFailed(error) }
-            }
-        }
-    }
-
-    private func removeGame(_ game: SavedGame, files: Folder?) {
-        guard !removingGame, games.contains(where: { $0.id == game.id }) else { return }
-        removingGame = true
-        shelf.isUserInteractionEnabled = false
-        let spinner = UIActivityIndicatorView(style: .large)
-        spinner.center = view.center
-        view.addSubview(spinner)
-        spinner.startAnimating()
-        Task {
-            defer {
-                spinner.removeFromSuperview()
-                removingGame = false
-                shelf.isUserInteractionEnabled = true
-                refreshShelf()
-            }
-            do {
-                if let files { try await background { try GameShelf.erase(files) } }
-                games = try GameShelf.without(game.id, in: games)
-            } catch { removalFailed(error) }
-        }
-    }
-
-    private func removalFailed(_ error: Error) {
-        let box = UIAlertController(title: "Игра осталась в списке", message: error.localizedDescription, preferredStyle: .alert)
-        box.addAction(UIAlertAction(title: "Закрыть", style: .default))
-        present(box, animated: true)
-    }
-
-    private func refreshShelf() {
-        downloadButton.configuration?.title = GameDownload.available ? "Открыть BLUR" : "Скачать BLUR"
-        verifyButton.isHidden = !GameDownload.available
-        empty.isHidden = !games.isEmpty
-        table.reloadData()
+    private func refreshHome() {
+        let ready = GameDownload.available
+        downloadButton.configuration?.title = ready ? "Открыть BLUR" : "Скачать BLUR"
+        downloadButton.configuration?.image = UIImage(systemName: ready ? "play.fill" : "arrow.down.circle.fill")
+        verifyButton.isHidden = !ready
     }
 
     private func installBackButton() {
         var config = UIButton.Configuration.filled()
-        config.image = UIImage(systemName: "square.grid.2x2")
+        config.image = UIImage(systemName: "house.fill")
         config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.82)
         config.baseForegroundColor = .white
         config.cornerStyle = .capsule
         let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.confirmExit() })
-        button.accessibilityLabel = "Вернуться к списку игр"
+        button.accessibilityLabel = "Вернуться в лаунчер"
         button.translatesAutoresizingMaskIntoConstraints = false
         backButton = button
         view.addSubview(button)
@@ -692,55 +534,22 @@ final class Launcher: UIViewController, UIDocumentPickerDelegate, WKNavigationDe
     }
 
     private func confirmExit() {
-        let prompt = UIAlertController(title: "Вернуться к играм?",
+        let prompt = UIAlertController(title: "Вернуться в лаунчер?",
             message: "Текущая игра закроется. Несохранённый прогресс может потеряться.",
             preferredStyle: .alert)
         prompt.addAction(UIAlertAction(title: "Продолжить игру", style: .cancel))
-        prompt.addAction(UIAlertAction(title: "К списку игр", style: .default) { [weak self] _ in self?.showShelf() })
+        prompt.addAction(UIAlertAction(title: "В лаунчер", style: .default) { [weak self] _ in self?.showHome() })
         present(prompt, animated: true)
     }
 
-    private func showShelf() {
+    private func showHome() {
         operation?.cancel()
         pendingFailure = nil
         retryAction = nil
         clearGame()
-        refreshShelf()
+        refreshHome()
     }
 
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { games.count }
-
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let game = games[indexPath.row]
-        let cell = tableView.dequeueReusableCell(withIdentifier: "game")
-            ?? UITableViewCell(style: .default, reuseIdentifier: "game")
-        var content = UIListContentConfiguration.subtitleCell()
-        content.text = game.title
-        content.secondaryText = game.selection.file
-        content.textProperties.color = .white
-        content.secondaryTextProperties.color = .lightGray
-        content.image = UIImage(systemName: "gamecontroller.fill")
-        content.imageProperties.tintColor = .systemCyan
-        cell.contentConfiguration = content
-        cell.backgroundColor = .clear
-        var trash = UIButton.Configuration.plain()
-        trash.image = UIImage(systemName: "trash")
-        trash.baseForegroundColor = .systemRed
-        let remove = UIButton(configuration: trash, primaryAction: UIAction { [weak self] _ in
-            self?.askRemoval(game)
-        })
-        remove.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-        remove.accessibilityLabel = "Удалить \(game.title)"
-        cell.accessoryView = remove
-        return cell
-    }
-
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard games.indices.contains(indexPath.row) else { return }
-        operation?.cancel()
-        restore(games[indexPath.row].id)
-    }
 }
 
 private final class DiagnosticBridge: NSObject, WKScriptMessageHandler {

@@ -243,12 +243,19 @@ enum GameDownload {
         return changed
     }
 
-    static func install(progress: @escaping Report) async throws -> Int {
+    static func install(quick: Bool = false, progress: @escaping Report) async throws -> Int {
         let index = URL(string: "https://raw.githubusercontent.com/kokoshneyne05/blur-game-files/main/catalog.json")!
         let meta = Transfer(title: "Проверка версии", completed: 0, total: 0, maximum: 16 * 1024 * 1024)
         let info = try await fetch(index, transfer: meta, progress: progress)
         let catalog = try JSONDecoder().decode(Catalog.self, from: info)
         guard catalog.tag.range(of: #"^game-v[0-9]+$"#, options: .regularExpression) != nil else { throw Failure.invalid }
+        // Only a completed installation or full verification records a trusted catalog.
+        let receipt = home.appendingPathComponent("verified-catalog")
+        let signature = Data(digest(info).utf8)
+        if quick, available, (try? Data(contentsOf: receipt)) == signature,
+           ["index.html", "menu.html", "play.html"].allSatisfy({ FileManager.default.isReadableFile(atPath: installed.appendingPathComponent($0).path) }) {
+            return 0
+        }
         let base = URL(string: "https://github.com/kokoshneyne05/blur-game-files/releases/download/\(catalog.tag)/")!
         let raw = try await fetch(base.appendingPathComponent("manifest.json"), transfer: meta, progress: progress)
         let hash = digest(raw)
@@ -263,8 +270,9 @@ enum GameDownload {
         values.isExcludedFromBackup = true
         try root.setResourceValues(values)
         let repair = available
+        if fm.fileExists(atPath: receipt.path) { try fm.removeItem(at: receipt) }
         let needed = repair ? try await changed(catalog, in: installed, progress: progress) : Set(catalog.files.keys)
-        if needed.isEmpty { return 0 }
+        if needed.isEmpty { try signature.write(to: receipt, options: .atomic); return 0 }
         let staging = root.appendingPathComponent(repair ? "repair" : "partial", isDirectory: true)
         let marker = root.appendingPathComponent(repair ? "repair-progress" : "progress")
         let identity = repair ? hash + digest(Data(needed.sorted().joined(separator: "\0").utf8)) : hash
@@ -314,6 +322,7 @@ enum GameDownload {
             try fm.moveItem(at: staging, to: installed)
         }
         try? fm.removeItem(at: marker)
+        try signature.write(to: receipt, options: .atomic)
         return needed.count
     }
 }

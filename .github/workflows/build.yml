@@ -82,7 +82,7 @@ jobs:
           test "$(stat -c %s BLUR.ipa)" = "$SIZE"
           tag="v1.0.0-build.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           cat > notes.md <<END
-          BLUR Online · удаление игры из библиотеки с файлами или без них · сборка $GITHUB_RUN_NUMBER · попытка $GITHUB_RUN_ATTEMPT
+          BLUR Online · новый экран BLUR, автоматическое обновление перед запуском и Telegram @Blur2027 · сборка $GITHUB_RUN_NUMBER · попытка $GITHUB_RUN_ATTEMPT
 
           iPhone ARM64 · iOS 27.0 и выше · Xcode $XCODE · iOS SDK $SDK
 

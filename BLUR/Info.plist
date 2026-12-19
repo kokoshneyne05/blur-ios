@@ -27,14 +27,6 @@
         <key>UIApplicationSupportsMultipleScenes</key><false/>
         <key>UISceneConfigurations</key><dict/>
     </dict>
-    <key>UIApplicationShortcutItems</key>
-    <array>
-        <dict>
-            <key>UIApplicationShortcutItemType</key><string>com.personal.blurlauncher.choose</string>
-            <key>UIApplicationShortcutItemTitle</key><string>Выбрать папку с игрой</string>
-            <key>UIApplicationShortcutItemIconSymbolName</key><string>folder</string>
-        </dict>
-    </array>
     <key>UILaunchScreen</key>
     <dict><key>UIColorName</key><string>Black</string></dict>
     <key>NSAppTransportSecurity</key>

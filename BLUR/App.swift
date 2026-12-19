@@ -19,18 +19,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
         window.backgroundColor = .black
-        launcher.pickOnLaunch = options.shortcutItem?.type == Launcher.shortcut
         window.rootViewController = launcher
         self.window = window
         window.makeKeyAndVisible()
     }
 
-    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
-                     completionHandler: @escaping (Bool) -> Void) {
-        let valid = shortcutItem.type == Launcher.shortcut
-        if valid { launcher.choose() }
-        completionHandler(valid)
-    }
 
     func sceneDidBecomeActive(_ scene: UIScene) { launcher.activate() }
     func sceneWillResignActive(_ scene: UIScene) { launcher.deactivate() }
